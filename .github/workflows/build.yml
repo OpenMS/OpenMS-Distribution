@@ -1,0 +1,144 @@
+name: "Build the Distribution"
+
+# Builds the components of manifest.json (the OpenMS core and its add-ons) with the
+# superbuild of this repository, tests the add-ons and the staged installation, and
+# builds the combined package.
+#
+# Pilot: Linux x64, DEB. Each component is checked out at the ref of the manifest
+# first (its dependency script has to run before the build), and the superbuild builds
+# those checkouts (DIST_SOURCE_DIR_<component>).
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Read the Manifest
+        id: manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref() { jq -r --arg n "$1" '.components[] | select(.name == $n) | .ref' manifest.json; }
+          {
+            echo "openms=$(ref OpenMS)"
+            echo "gui=$(ref OpenMS-TOPP-GUI)"
+            echo "metaprosip=$(ref OpenMS-MetaProSIP)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+      # the branch or tag rather than the commit: the full version string of the core is
+      # made from the name of the branch
+      - name: Check out OpenMS
+        uses: actions/checkout@v6
+        with:
+          repository: OpenMS/OpenMS
+          ref: ${{ steps.manifest.outputs.openms }}
+          path: _src/OpenMS
+          persist-credentials: false
+
+      - name: Check out OpenMS-TOPP-GUI
+        uses: actions/checkout@v6
+        with:
+          repository: OpenMS/OpenMS-TOPP-GUI
+          ref: ${{ steps.manifest.outputs.gui }}
+          path: _src/OpenMS-TOPP-GUI
+          persist-credentials: false
+
+      - name: Check out OpenMS-MetaProSIP
+        uses: actions/checkout@v6
+        with:
+          repository: OpenMS/OpenMS-MetaProSIP
+          ref: ${{ steps.manifest.outputs.metaprosip }}
+          path: _src/OpenMS-MetaProSIP
+          persist-credentials: false
+
+      # The build dependencies, from the scripts of the components themselves
+      - name: Install the Dependencies
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # the vcpkg registry of OpenMS; its history is needed for the version overrides
+          git -C _src/OpenMS submodule update --init vcpkg
+          bash _src/OpenMS/tools/ci/deps-ubuntu.sh --skip-gui-deps
+          bash _src/OpenMS-TOPP-GUI/tools/ci/deps-ubuntu.sh --skip-doc-deps
+          bash _src/OpenMS-MetaProSIP/tools/ci/deps-ubuntu.sh --skip-doc-deps
+          # the tests of the GUI need no display
+          echo "QT_QPA_PLATFORM=offscreen" >>"$GITHUB_ENV"
+
+      # The vcpkg executable comes from a GitHub release whose download now and then fails
+      # with a status curl does not retry; bootstrap here, up to 3 times.
+      - name: Bootstrap vcpkg
+        shell: bash
+        run: |
+          cd _src/OpenMS/vcpkg
+          for attempt in 1 2 3; do
+            sh ./bootstrap-vcpkg.sh && exit 0
+            echo "::warning::bootstrapping vcpkg failed (attempt $attempt of 3), trying again in 15 s"
+            sleep 15
+          done
+          exit 1
+
+      - name: Restore the vcpkg Binary Cache
+        id: vcpkg-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('_src/OpenMS/vcpkg.json', '_src/OpenMS/vcpkg-configuration.json') }}-${{ github.run_id }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('_src/OpenMS/vcpkg.json', '_src/OpenMS/vcpkg-configuration.json') }}-
+            vcpkg-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build the Components
+        id: build
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/.vcpkg-cache"
+          export VCPKG_BINARY_SOURCES="clear;files,$GITHUB_WORKSPACE/.vcpkg-cache,readwrite"
+          cmake -S . -B build -G Ninja \
+            -DDIST_PACKAGE_TYPE=deb \
+            "-DDIST_SOURCE_DIR_OpenMS=$GITHUB_WORKSPACE/_src/OpenMS" \
+            "-DDIST_SOURCE_DIR_OpenMS_TOPP_GUI=$GITHUB_WORKSPACE/_src/OpenMS-TOPP-GUI" \
+            "-DDIST_SOURCE_DIR_OpenMS_MetaProSIP=$GITHUB_WORKSPACE/_src/OpenMS-MetaProSIP"
+          cmake --build build
+
+      # Saved once the dependencies are built, also when a later step fails
+      - name: Save the vcpkg Binary Cache
+        if: ${{ !cancelled() && steps.vcpkg-cache.outputs.cache-matched-key != steps.vcpkg-cache.outputs.cache-primary-key && hashFiles('.vcpkg-cache/**') != '' }}
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: ${{ steps.vcpkg-cache.outputs.cache-primary-key }}
+
+      - name: Test the Staged Installation
+        shell: bash
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Build the Package
+        shell: bash
+        run: cmake --build build --target package
+
+      - name: Upload the Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenMS-Distribution-deb
+          path: build/*.deb
+          if-no-files-found: error

@@ -1,0 +1,10 @@
+# build directories
+/build
+/build-*/
+/_src/
+/.vcpkg-cache/
+# packages
+*.deb
+*.rpm
+*.tar.gz
+_CPack_Packages
