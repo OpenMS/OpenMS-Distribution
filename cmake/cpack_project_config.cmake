@@ -10,10 +10,15 @@
 ## package: the version strings come from the configured core, which this project only
 ## builds after its own configure step.
 
-file(STRINGS "${CPACK_DIST_CORE_BINARY_DIR}/CMakeCache.txt" _fullstring_line
-     REGEX "^CF_OPENMS_PACKAGE_VERSION_FULLSTRING:")
-string(REGEX REPLACE "^[^=]*=" "" _fullstring "${_fullstring_line}")
-if(_fullstring STREQUAL "")
+if(CPACK_DIST_CORE_FULLSTRING)
+  ## a published core
+  set(_fullstring "${CPACK_DIST_CORE_FULLSTRING}")
+elseif(EXISTS "${CPACK_DIST_CORE_BINARY_DIR}/CMakeCache.txt")
+  file(STRINGS "${CPACK_DIST_CORE_BINARY_DIR}/CMakeCache.txt" _fullstring_line
+       REGEX "^CF_OPENMS_PACKAGE_VERSION_FULLSTRING:")
+  string(REGEX REPLACE "^[^=]*=" "" _fullstring "${_fullstring_line}")
+endif()
+if(NOT _fullstring)
   set(_fullstring "${CPACK_PACKAGE_VERSION}")
 endif()
 
@@ -34,7 +39,11 @@ if(CPACK_GENERATOR STREQUAL "DEB")
     string(REGEX REPLACE "[^A-Za-z0-9.+~]" "." _prerelease "${_prerelease}")
     set(CPACK_DEBIAN_PACKAGE_VERSION "${CPACK_PACKAGE_VERSION}~${_prerelease}")
   endif()
-  set(CPACK_DEBIAN_PACKAGE_PROVIDES "openms (= ${CPACK_DEBIAN_PACKAGE_VERSION}), openms-gui (= ${CPACK_DEBIAN_PACKAGE_VERSION}), openms-metaprosip (= ${CPACK_DEBIAN_PACKAGE_VERSION})")
-  set(CPACK_DEBIAN_PACKAGE_CONFLICTS "openms, openms-gui, openms-metaprosip")
-  set(CPACK_DEBIAN_PACKAGE_REPLACES "openms, openms-gui, openms-metaprosip")
+  set(_provides)
+  foreach(_package IN LISTS CPACK_DIST_DEB_PACKAGES)
+    list(APPEND _provides "${_package} (= ${CPACK_DEBIAN_PACKAGE_VERSION})")
+  endforeach()
+  string(JOIN ", " CPACK_DEBIAN_PACKAGE_PROVIDES ${_provides})
+  string(JOIN ", " CPACK_DEBIAN_PACKAGE_CONFLICTS ${CPACK_DIST_DEB_PACKAGES})
+  string(JOIN ", " CPACK_DEBIAN_PACKAGE_REPLACES ${CPACK_DIST_DEB_PACKAGES})
 endif()

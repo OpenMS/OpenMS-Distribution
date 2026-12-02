@@ -1,7 +1,7 @@
 # OpenMS-Distribution
 
-One installer of [OpenMS](https://github.com/OpenMS/OpenMS) together with its add-ons:
-the OpenMS core plus the tools that live in their own repositories and are built against an
+One installer of [OpenMS](https://github.com/OpenMS/OpenMS) together with its add-ons: the
+OpenMS core plus the tools that live in their own repositories and are built against an
 installed OpenMS of the same version, such as
 [OpenMS-TOPP-GUI](https://github.com/OpenMS/OpenMS-TOPP-GUI) (TOPPView, TOPPAS, ...) and
 [OpenMS-MetaProSIP](https://github.com/OpenMS/OpenMS-MetaProSIP).
@@ -11,33 +11,92 @@ signing, notarization) follow once the Linux package is established.
 
 ## How it works
 
-`manifest.json` pins each component to a branch, tag or commit. A release pins tags. The
-superbuild (`CMakeLists.txt`, CMake `ExternalProject`) then:
+A manifest (`manifest.json` by default) pins every component. The superbuild
+(`CMakeLists.txt`, CMake `ExternalProject`) then:
 
-1. builds the **core** with its own preset and vcpkg and installs it into a staging prefix
-   (`<build>/stage`);
-2. builds each **add-on** against that staging prefix, exactly as against any installed OpenMS
-   (`find_package(OpenMS <version> EXACT)`), runs its tests, and installs it into the same
-   prefix. Every add-on registers its tools with its own `share/OpenMS/TOOLS/<name>.tsv` next to
-   the core's `OpenMS.tsv`;
+1. puts the **core** into a staging prefix (`<build>/stage`): built from source with its own
+   preset and vcpkg, or (*published*) unpacked from the DEB of an OpenMS nightly or release;
+2. puts each **add-on** into the same prefix: built from source against the core exactly as
+   against any installed OpenMS (`find_package(OpenMS <version> EXACT)`), its tests run before
+   it is installed; or (*artifact*) the runtime payload its own CI built and tested, after
+   checking it (see below). Every add-on registers its tools with its own
+   `share/OpenMS/TOOLS/<name>.tsv` next to the core's `OpenMS.tsv`;
 3. tests the staged installation as a whole (`ctest`): every tool name is registered once, every
    registered tool is installed, and every tool starts from the installation with a clean
    environment (`cmake/check_staged_installation.cmake`);
-4. with `DIST_PACKAGE_TYPE=deb` (or `tgz`), reconfigures every component with a package type
-   (as the OpenMS release workflow does: build and test with `PACKAGE_TYPE=none`, then
-   reconfigure and package without relinking) and builds **one** package from the install
-   components of all of them (`CPACK_INSTALL_CMAKE_PROJECTS`; the components per project are in
-   the manifest).
+4. with `DIST_PACKAGE_TYPE=deb` (or `tgz`), builds **one** package of all components: the
+   components built from source are reconfigured with a package type (as the OpenMS release
+   workflow does: build and test with `PACKAGE_TYPE=none`, then reconfigure and package without
+   relinking) and contribute their install components (`CPACK_INSTALL_CMAKE_PROJECTS`); the
+   published core and the payloads contribute their unpacked trees.
 
 The DEB `openms-distribution` provides, replaces and conflicts with the packages of the single
-components (`openms`, `openms-gui`, `openms-metaprosip`).
+components (`openms`, `openms-gui`, `openms-metaprosip`; the manifest's `deb_package`).
+
+CI (`.github/workflows/build.yml`) then tests the DEB as users get it:
+
+- **install-test**: a clean Ubuntu 24.04 container gets only the DEB and the fixtures of
+  OpenMS-MetaProSIP at the commit the shipped tool was built from (both read-only), installs the
+  DEB with APT, finds the executables through the package database, checks that MetaProSIP is
+  registered exactly once, and reproduces both reference CSVs of its TOPP test with the installed
+  tool and the installed `FuzzyDiff` (`tools/ci/test_deb_install.sh`). The same in the runtime
+  image (`docker/Dockerfile`: Ubuntu 24.04 with only the DEB installed).
+- **upgrade-test**: installs OpenMS 3.6.0 (package `openms`, which still contains MetaProSIP)
+  first; the distribution DEB must replace it, own MetaProSIP afterwards, and pass the same test.
+
+`build-info.json`, uploaded next to the DEB, records what went into it: the commits of the
+components, the published core's version, checksums and build IDs, the payloads' checksums and
+the runs that built them, the DEB's checksum and version, and the run.
+
+## Manifest
+
+```json
+{
+  "version": "3.7.0",
+  "components": [ { "name": "OpenMS", "kind": "core", ... }, { "kind": "addon", ... } ]
+}
+```
+
+Every component has `name`, `kind` (`core` — exactly one — or `addon`) and `deb_package` (the
+package of that component alone, which the combined DEB replaces). Then one of:
+
+| Mode | Fields | |
+|---|---|---|
+| source | `repository`, `ref`, `commit`, `packaged_components` | Built here from `commit` (a full SHA). `ref` is the branch the commit is checked out as: the full version string of OpenMS (e.g. `3.7.0-pre-develop-<date>`) is made from it. `packaged_components`: the install components that go into the package (`ALL`: everything `cmake --install` installs, as the OpenMS DEB does). |
+| published (core) | `published: {"channel": "nightly"\|"release", "version": "<folder>"\|"latest"}` | The SDK and the installer DEB of that folder of archive.openms.de. They must come from one build (same version, same GNU build IDs of `libOpenMS`/`libOpenMS_CLI`). The add-ons built from source build against the SDK. |
+| artifact (add-on) | `artifact: {"repository": "<owner/name>", "run_id": <n>, "name": "<artifact>", "sha256": "<tarball>"}` | The runtime payload an add-on's CI uploaded (e.g. `MetaProSIP-payload-Linux-X64` of OpenMS-MetaProSIP, `tools/ci/payload.py` there). |
+
+The add-ons must have the version of the core: they find it with `find_package(OpenMS <version>
+EXACT)`. A release pins tags' commits and a released core.
+
+### Artifact add-ons
+
+An add-on payload (format 1) is a tarball of the add-on's runtime files relative to the
+installation prefix, with a JSON file that lists them (paths, sizes, sha256), the tool commit,
+the platform, and the core it was built against: the version and the **GNU build IDs** of the core
+libraries its executables link. A build ID names one link of a library and survives stripping,
+so the SDK and the installer of one OpenMS build agree, and no other build does. Before a payload
+is staged (`cmake/stage_artifact.cmake`), the superbuild checks that
+
+1. the tarball is the one the manifest pins and the one its metadata names (sha256);
+2. it is for this platform;
+3. it was built against exactly the staged core (build IDs);
+4. it holds exactly the listed files, with their checksums;
+5. none of its files exists in the staging prefix already;
+6. it registers no tool name that is registered already.
+
+Because of 3, a payload can only be combined with the core build it was built against. The
+add-on's CI and this distribution therefore take the core from the same place: the published
+nightly (or release) whose SDK the add-on was built against is the manifest's published core.
 
 ## Building
 
-The build dependencies are those of the components (their `tools/ci/deps-*.sh`).
+```bash
+python3 tools/ci/fetch_components.py --manifest manifest.json --dest _src --install-deps
+```
 
 ```bash
-cmake -S . -B build -G Ninja -DDIST_PACKAGE_TYPE=deb
+cmake -S . -B build -G Ninja -DDIST_PACKAGE_TYPE=deb $(cat _src/cmake-args.txt)
 ```
 
 ```bash
@@ -52,16 +111,24 @@ ctest --test-dir build --output-on-failure
 cmake --build build --target package
 ```
 
+`fetch_components.py` fetches the components as the manifest pins them and writes the
+arguments that point the superbuild at them (`_src/cmake-args.txt`) and a record of what it
+fetched (`_src/components.json`). `--install-deps` runs the components' `tools/ci/deps-ubuntu.sh`
+(with `sudo apt-get`). Downloading payload artifacts needs the GitHub CLI (`gh`) with a token.
+
 Options:
 
 | Option | Default | |
 |---|---|---|
 | `DIST_PACKAGE_TYPE` | `none` | `deb` or `tgz` for the combined package |
-| `DIST_SOURCE_DIR_<component>` | | a local checkout to build instead of the ref of the manifest, e.g. `DIST_SOURCE_DIR_OpenMS_MetaProSIP` (the name with non-identifier characters replaced by `_`) |
-| `DIST_ENABLE_TESTING` | `ON` | run the tests of each add-on before installing it, and the staged-installation test |
-| `DIST_TEST_CORE` | `OFF` | also build and run the class and TOPP tests of the core (long) |
-| `DIST_OPENMS_PRESET` | per host | the CMake preset of OpenMS the core is configured with |
-| `DIST_OPENMS_CMAKE_ARGS` | | further configure arguments of the core |
+| `DIST_MANIFEST` | `manifest.json` | the manifest |
+| `DIST_SOURCE_DIR_<component>` | | a checkout of a source component to build, e.g. `DIST_SOURCE_DIR_OpenMS_MetaProSIP` (the name with non-identifier characters replaced by `_`); without it, the pinned commit is cloned |
+| `DIST_CORE_SDK_DIR`, `DIST_CORE_DEB` | | published core: the unpacked SDK and the installer |
+| `DIST_ARTIFACT_DIR_<component>` | | artifact add-on: the downloaded artifact |
+| `DIST_ENABLE_TESTING` | `ON` | run the tests of each add-on built from source before installing it, and the staged-installation test |
+| `DIST_TEST_CORE` | `OFF` | also build and run the class and TOPP tests of a core built from source (long) |
+| `DIST_OPENMS_PRESET` | per host | the CMake preset of OpenMS a core built from source is configured with |
+| `DIST_OPENMS_CMAKE_ARGS` | | further configure arguments of a core built from source |
 | `DIST_ADDON_PREFIX_PATH` | | further `CMAKE_PREFIX_PATH` entries of the add-ons (e.g. Qt) |
 | `DIST_STAGE_DIR` | `<build>/stage` | the staging prefix |
 
@@ -73,10 +140,12 @@ An add-on is a CMake project that
 - installs into the core's prefix layout (`bin/`, `share/OpenMS`, ...) and registers its TOPP
   tools in its own `share/OpenMS/TOOLS/<name>.tsv`,
 - runs its tests with `ctest` against the installed core (`OPENMS_TOPP_BIN_DIR` for `FuzzyDiff`),
-- puts what belongs into a package into named install components.
+- puts what belongs into a package into named install components,
+- optionally publishes a runtime payload from its CI (see OpenMS-MetaProSIP's
+  `tools/ci/payload.py`).
 
-Add it to `manifest.json` (`kind: addon`, its `packaged_components`), and its dependency script
-to `.github/workflows/build.yml`.
+Add it to the manifest (`kind: addon`, its `deb_package`, and `packaged_components` or
+`artifact`).
 
 ## License
 

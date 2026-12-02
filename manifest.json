@@ -1,37 +1,33 @@
 {
-  "comment": "The components of the OpenMS distribution, each pinned to a branch, tag or commit. A release pins tags (v<version>). The add-ons must have the version of the core: they find it with find_package(OpenMS <version> EXACT).",
+  "comment": "The components of the OpenMS distribution. See README.md (Manifest) for the fields.",
   "version": "3.7.0",
   "components": [
     {
       "name": "OpenMS",
-      "repository": "https://github.com/OpenMS/OpenMS.git",
-      "ref": "claude/admiring-tesla-n9a3lm",
       "kind": "core",
-      "packaged_components": [
-        "ALL"
-      ]
+      "repository": "https://github.com/OpenMS/OpenMS.git",
+      "ref": "develop",
+      "commit": "9ad3eeb6df2a1db829ee424f924565cbd8a885fe",
+      "deb_package": "openms",
+      "packaged_components": ["ALL"]
     },
     {
       "name": "OpenMS-TOPP-GUI",
+      "kind": "addon",
       "repository": "https://github.com/OpenMS/OpenMS-TOPP-GUI.git",
       "ref": "develop",
-      "kind": "addon",
-      "packaged_components": [
-        "library_gui",
-        "GUIApplications",
-        "doc_gui"
-      ]
+      "commit": "5e581957e3e265099bfac2b0c616e937716cdf59",
+      "deb_package": "openms-gui",
+      "packaged_components": ["library_gui", "GUIApplications", "doc_gui"]
     },
     {
       "name": "OpenMS-MetaProSIP",
-      "repository": "https://github.com/OpenMS/OpenMS-MetaProSIP.git",
-      "ref": "claude/admiring-tesla-n9a3lm",
       "kind": "addon",
-      "packaged_components": [
-        "MetaProSIP",
-        "doc_metaprosip"
-      ]
+      "repository": "https://github.com/OpenMS/OpenMS-MetaProSIP.git",
+      "ref": "main",
+      "commit": "569621266456e842a7908fd0f08b460f03cb012f",
+      "deb_package": "openms-metaprosip",
+      "packaged_components": ["MetaProSIP", "doc_metaprosip"]
     }
-  ],
-  "comment_packaged_components": "packaged_components: the install components of each project that go into the combined package. 'ALL' is what a plain 'cmake --install' installs (the OpenMS deb packages the same). The add-ons list the components of their own packages (cmake/package_deb.cmake there)."
+  ]
 }
