@@ -37,7 +37,8 @@
 # tools/ci/fetch_components.py fetches the components as the manifest pins them and writes
 # the arguments that point the superbuild at them (DIST_SOURCE_DIR_<component>,
 # DIST_CORE_SDK_DIR and DIST_CORE_DEB, DIST_ARTIFACT_DIR_<component>). Without
-# DIST_SOURCE_DIR_<component>, a source component is cloned at its pinned commit.
+# DIST_SOURCE_DIR_<component>, a source component is cloned at its pinned commit, checked
+# out as the branch 'ref' like fetch_components.py does.
 #------------------------------------------------------------------------------
 cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 
@@ -59,7 +60,7 @@ set(DIST_MANIFEST "${PROJECT_SOURCE_DIR}/manifest.json" CACHE FILEPATH "The mani
 set(DIST_STAGE_DIR "${PROJECT_BINARY_DIR}/stage" CACHE PATH "The staging prefix the core and the add-ons are installed into")
 set(DIST_BUILD_TYPE "Release" CACHE STRING "CMAKE_BUILD_TYPE of the add-ons (the core uses its preset)")
 set(DIST_ADDON_PREFIX_PATH "" CACHE STRING "Further CMAKE_PREFIX_PATH entries of the add-ons (';'-separated), e.g. Qt")
-set(DIST_OPENMS_CMAKE_ARGS "" CACHE STRING "Further configure arguments of the core built from source (';'-separated)")
+set(DIST_OPENMS_CMAKE_ARGS "" CACHE STRING "Further configure arguments of the core built from source (';'-separated; a list value inside one argument with '|', e.g. -DFOO=a|b)")
 set(DIST_CORE_SDK_DIR "" CACHE PATH "Published core: the unpacked OpenMS SDK (tools/ci/fetch_components.py)")
 set(DIST_CORE_DEB "" CACHE FILEPATH "Published core: the OpenMS installer DEB of the same build as the SDK")
 
@@ -158,6 +159,11 @@ foreach(_i RANGE ${_last})
     if(_repo STREQUAL "" OR _commit STREQUAL "")
       message(FATAL_ERROR "${DIST_MANIFEST}: ${_name} is built from source and needs 'repository' and 'commit'")
     endif()
+    if(NOT DIST_${_id}_PACKAGED_COMPONENTS)
+      message(FATAL_ERROR "${DIST_MANIFEST}: ${_name} is built from source and needs a non-empty "
+                          "'packaged_components' (the install components that go into the package; ALL for "
+                          "everything it installs)")
+    endif()
     set(DIST_SOURCE_DIR_${_id} "" CACHE PATH "Local checkout of ${_name} to build instead of ${_repo} at ${_commit}")
     if(DIST_SOURCE_DIR_${_id})
       message(STATUS "${_name}: source, local checkout ${DIST_SOURCE_DIR_${_id}}")
@@ -197,6 +203,25 @@ function(_dist_source_args out_var id)
   set(${out_var} ${_args} PARENT_SCOPE)
 endfunction()
 
+## A clone of the pinned commit is checked out as the local branch 'ref', as
+## tools/ci/fetch_components.py does: the full version string of OpenMS is made from the
+## branch name (a detached HEAD would give '<version>-pre-HEAD-<date>'). Right after the
+## clone: the disconnected update step that follows leaves HEAD alone when it is at the
+## pinned commit already (and the always-run 'update' step stays out of the build).
+function(_dist_checkout_ref id)
+  if(DIST_SOURCE_DIR_${id} OR DIST_${id}_REF STREQUAL "")
+    return()
+  endif()
+  find_package(Git REQUIRED)
+  ExternalProject_Add_Step(${id} checkout_ref
+    COMMAND "${GIT_EXECUTABLE}" checkout -q -B "${DIST_${id}_REF}" "${DIST_${id}_COMMIT}"
+    WORKING_DIRECTORY <SOURCE_DIR>
+    DEPENDEES download
+    DEPENDERS configure
+    COMMENT "Checking out ${DIST_${id}_NAME} ${DIST_${id}_COMMIT} as the branch ${DIST_${id}_REF}"
+  )
+endfunction()
+
 ## Reconfiguring a component built from source for packaging (DIST_PACKAGE_TYPE): the core
 ## installs its runtime dependencies (vcpkg libraries) and the add-ons drop the RPATH
 ## entries of the staging prefix only with a package type. Linux packages of the
@@ -230,8 +255,6 @@ if(DIST_${DIST_CORE}_MODE STREQUAL "source")
     set(_core_testing -DENABLE_CLASS_TESTING=OFF -DENABLE_TOPP_TESTING=OFF)
     set(_core_test_args)
   endif()
-  string(REPLACE ";" "|" _core_extra_args "${DIST_OPENMS_CMAKE_ARGS}")
-
   ## The configuration of the core is the one OpenMS-TOPP-GUI and OpenMS-MetaProSIP build
   ## their CI core with (.github/actions/openms-core there): the libraries and the TOPP
   ## tools, none of the optional dependencies that take long to build (ONNX Runtime, the
@@ -255,13 +278,14 @@ if(DIST_${DIST_CORE}_MODE STREQUAL "source")
                       -DWITH_ONNX=OFF
                       -DWITH_THERMO_RAW=OFF
                       -DPACKAGE_TYPE=none
-                      ${_core_extra_args}
+                      ${DIST_OPENMS_CMAKE_ARGS}
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR>
     ${_core_test_args}
     INSTALL_COMMAND ${CMAKE_COMMAND} --install <BINARY_DIR>
     USES_TERMINAL_CONFIGURE TRUE
     USES_TERMINAL_BUILD TRUE
   )
+  _dist_checkout_ref(${DIST_CORE})
   _dist_package_configure(${DIST_CORE})
   ## the add-ons build against the staged core
   set(_addon_core_prefix "${DIST_STAGE_DIR}")
@@ -280,6 +304,10 @@ else()
                                      -DSTAGE_DIR=${DIST_STAGE_DIR}
                                      -P "${PROJECT_SOURCE_DIR}/cmake/stage_core_deb.cmake"
   )
+  ## staged again when the installer changes (also with generators that do not track the
+  ## command line) or the staging scripts do
+  ExternalProject_Add_StepDependencies(${DIST_CORE} install "${DIST_CORE_DEB}"
+    "${PROJECT_SOURCE_DIR}/cmake/stage_core_deb.cmake" "${PROJECT_SOURCE_DIR}/cmake/unstage_payload.cmake")
   set(_addon_core_prefix "${DIST_CORE_SDK_DIR}")
 endif()
 
@@ -317,6 +345,7 @@ foreach(_id IN LISTS DIST_COMPONENTS)
     USES_TERMINAL_CONFIGURE TRUE
     USES_TERMINAL_BUILD TRUE
   )
+  _dist_checkout_ref(${_id})
   _dist_package_configure(${_id})
   list(APPEND _source_addons ${_id})
 endforeach()
@@ -346,6 +375,10 @@ foreach(_id IN LISTS DIST_COMPONENTS)
                                      -DHOST_PROCESSOR=${CMAKE_HOST_SYSTEM_PROCESSOR}
                                      -P "${PROJECT_SOURCE_DIR}/cmake/stage_artifact.cmake"
   )
+  ## staged again when the downloaded payload changes or the staging scripts do
+  file(GLOB _artifact_files "${DIST_ARTIFACT_DIR_${_id}}/*-payload.tar.gz" "${DIST_ARTIFACT_DIR_${_id}}/*-payload.json")
+  ExternalProject_Add_StepDependencies(${_id} install ${_artifact_files}
+    "${PROJECT_SOURCE_DIR}/cmake/stage_artifact.cmake" "${PROJECT_SOURCE_DIR}/cmake/unstage_payload.cmake")
   list(APPEND _staged_before ${_id})
 endforeach()
 

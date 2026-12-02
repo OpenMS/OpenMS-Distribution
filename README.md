@@ -81,13 +81,22 @@ is staged (`cmake/stage_artifact.cmake`), the superbuild checks that
 1. the tarball is the one the manifest pins and the one its metadata names (sha256);
 2. it is for this platform;
 3. it was built against exactly the staged core (build IDs);
-4. it holds exactly the listed files, with their checksums;
+4. it holds exactly the listed files, with their checksums, and nothing but regular files inside
+   the installation prefix (checked before it is unpacked);
 5. none of its files exists in the staging prefix already;
 6. it registers no tool name that is registered already.
 
 Because of 3, a payload can only be combined with the core build it was built against. The
 add-on's CI and this distribution therefore take the core from the same place: the published
 nightly (or release) whose SDK the add-on was built against is the manifest's published core.
+
+Staging a payload (or a published core) again in the same build tree, after a new pin or when a
+package type is added later, first removes the files the earlier run staged.
+
+Downloading the artifact of another repository needs a token with Actions read access to it; the
+`GITHUB_TOKEN` of a workflow covers its own repository only. In CI, set the repository secret
+`DIST_ARTIFACT_TOKEN` (a fine-grained token or GitHub App token with "Actions: read" on the
+add-on repositories) before building a manifest with artifact add-ons.
 
 ## Building
 
@@ -122,13 +131,13 @@ Options:
 |---|---|---|
 | `DIST_PACKAGE_TYPE` | `none` | `deb` or `tgz` for the combined package |
 | `DIST_MANIFEST` | `manifest.json` | the manifest |
-| `DIST_SOURCE_DIR_<component>` | | a checkout of a source component to build, e.g. `DIST_SOURCE_DIR_OpenMS_MetaProSIP` (the name with non-identifier characters replaced by `_`); without it, the pinned commit is cloned |
+| `DIST_SOURCE_DIR_<component>` | | a checkout of a source component to build, e.g. `DIST_SOURCE_DIR_OpenMS_MetaProSIP` (the name with non-identifier characters replaced by `_`); without it, the pinned commit is cloned and checked out as the branch `ref` |
 | `DIST_CORE_SDK_DIR`, `DIST_CORE_DEB` | | published core: the unpacked SDK and the installer |
 | `DIST_ARTIFACT_DIR_<component>` | | artifact add-on: the downloaded artifact |
 | `DIST_ENABLE_TESTING` | `ON` | run the tests of each add-on built from source before installing it, and the staged-installation test |
 | `DIST_TEST_CORE` | `OFF` | also build and run the class and TOPP tests of a core built from source (long) |
 | `DIST_OPENMS_PRESET` | per host | the CMake preset of OpenMS a core built from source is configured with |
-| `DIST_OPENMS_CMAKE_ARGS` | | further configure arguments of a core built from source |
+| `DIST_OPENMS_CMAKE_ARGS` | | further configure arguments of a core built from source (`;`-separated; a list value inside one argument with `\|`, e.g. `-DFOO=a\|b`) |
 | `DIST_ADDON_PREFIX_PATH` | | further `CMAKE_PREFIX_PATH` entries of the add-ons (e.g. Qt) |
 | `DIST_STAGE_DIR` | `<build>/stage` | the staging prefix |
 

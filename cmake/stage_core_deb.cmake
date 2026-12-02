@@ -11,11 +11,14 @@ cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 
 ### The published core: unpacks the OpenMS installer DEB (which installs into /usr) into
 ### PAYLOAD_DIR (its /usr becomes the root, as in an installation prefix; packaged from
-### there by cmake/package.cmake) and copies that into the staging prefix.
+### there by cmake/package.cmake) and copies that into the staging prefix. Staging again in
+### the same build tree (e.g. another nightly) first removes the files of the earlier core
+### from the staging prefix (cmake/unstage_payload.cmake), so none of them stays behind.
 ###
 ### Arguments:
 ###   DEB          the OpenMS installer DEB
-###   PAYLOAD_DIR  where its prefix is unpacked to (emptied first)
+###   PAYLOAD_DIR  where its prefix is unpacked to (what an earlier run unpacked there is
+###                removed from the staging prefix first)
 ###   STAGE_DIR    the staging prefix
 
 foreach(_required DEB PAYLOAD_DIR STAGE_DIR)
@@ -24,9 +27,11 @@ foreach(_required DEB PAYLOAD_DIR STAGE_DIR)
   endif()
 endforeach()
 
+include("${CMAKE_CURRENT_LIST_DIR}/unstage_payload.cmake")
 find_program(DPKG_DEB dpkg-deb REQUIRED)
+dist_unstage_payload("${PAYLOAD_DIR}" "${STAGE_DIR}")
 set(_unpacked "${PAYLOAD_DIR}.unpacked")
-file(REMOVE_RECURSE "${_unpacked}" "${PAYLOAD_DIR}")
+file(REMOVE_RECURSE "${_unpacked}")
 execute_process(COMMAND "${DPKG_DEB}" -x "${DEB}" "${_unpacked}" COMMAND_ERROR_IS_FATAL ANY)
 if(NOT IS_DIRECTORY "${_unpacked}/usr")
   message(FATAL_ERROR "The installer ${DEB} does not install into /usr")

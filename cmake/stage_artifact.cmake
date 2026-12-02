@@ -25,13 +25,16 @@ cmake_minimum_required(VERSION 3.24 FATAL_ERROR)
 ###      another one's file);
 ###   6. its tool registry registers no tool name that the staged registries already do.
 ### Then unpacks it into PAYLOAD_DIR (packaged from there by cmake/package.cmake) and copies
-### it into the staging prefix.
+### it into the staging prefix. Staging again in the same build tree first removes what the
+### earlier run staged (cmake/unstage_payload.cmake), so checks 5 and 6 see only the files
+### and tools of the other components.
 ###
 ### Arguments:
 ###   NAME             the component (for messages)
 ###   ARTIFACT_DIR     the downloaded artifact: one *-payload.tar.gz and one *-payload.json
 ###   EXPECTED_SHA256  the sha256 of the tarball as the manifest pins it
-###   PAYLOAD_DIR      where it is unpacked to (emptied first)
+###   PAYLOAD_DIR      where it is unpacked to (what an earlier run unpacked there is
+###                    removed from the staging prefix first)
 ###   STAGE_DIR        the staging prefix
 ###   HOST_PROCESSOR   CMAKE_HOST_SYSTEM_PROCESSOR of the superbuild
 
@@ -46,6 +49,7 @@ function(fail)
   message(FATAL_ERROR "${NAME}: ${_msg}")
 endfunction()
 
+include("${CMAKE_CURRENT_LIST_DIR}/unstage_payload.cmake")
 find_program(READELF readelf REQUIRED)
 ## the GNU build ID of an ELF file, or empty
 function(build_id out_var file)
@@ -137,8 +141,43 @@ endif()
 #------------------------------------------------------------------------------
 # 4. exactly the listed files
 #------------------------------------------------------------------------------
+## Only regular files (and directories) inside the prefix: listed before anything is
+## extracted, so that no entry can write outside the directory it is unpacked to.
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar tf "${_tarballs}"
+                OUTPUT_VARIABLE _names RESULT_VARIABLE _rc_names)
+execute_process(COMMAND "${CMAKE_COMMAND}" -E tar tvf "${_tarballs}"
+                OUTPUT_VARIABLE _entries RESULT_VARIABLE _rc_entries)
+if(NOT _rc_names EQUAL 0 OR NOT _rc_entries EQUAL 0)
+  fail("cannot list the payload ${_tarballs}")
+endif()
+string(REGEX REPLACE "\n$" "" _names "${_names}")
+string(REGEX REPLACE "\n$" "" _entries "${_entries}")
+string(REPLACE ";" "\\;" _names "${_names}")
+string(REPLACE ";" "\\;" _entries "${_entries}")
+string(REPLACE "\n" ";" _names "${_names}")
+string(REPLACE "\n" ";" _entries "${_entries}")
+list(LENGTH _names _n_names)
+list(LENGTH _entries _n_entries)
+if(NOT _n_names EQUAL _n_entries)
+  fail("cannot list the payload ${_tarballs} unambiguously (an entry name with a line break?)")
+endif()
+set(_bad_entries)
+foreach(_name _entry IN ZIP_LISTS _names _entries)
+  string(SUBSTRING "${_entry}" 0 1 _type)
+  if(NOT _type MATCHES "^[-d]$" OR _name MATCHES "(^/|(^|/)\\.\\.(/|$))")
+    list(APPEND _bad_entries "${_entry}")
+  endif()
+endforeach()
+if(_bad_entries)
+  string(JOIN "\n  " _list ${_bad_entries})
+  fail("the payload holds entries that are no regular files inside the installation prefix:\n  ${_list}")
+endif()
+
+## what an earlier run of this step staged
+dist_unstage_payload("${PAYLOAD_DIR}" "${STAGE_DIR}")
+
 set(_unpacked "${PAYLOAD_DIR}.unpacked")
-file(REMOVE_RECURSE "${_unpacked}" "${PAYLOAD_DIR}")
+file(REMOVE_RECURSE "${_unpacked}")
 file(ARCHIVE_EXTRACT INPUT "${_tarballs}" DESTINATION "${_unpacked}")
 file(GLOB_RECURSE _present LIST_DIRECTORIES false RELATIVE "${_unpacked}" "${_unpacked}/*")
 list(SORT _present)

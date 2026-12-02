@@ -53,11 +53,13 @@ jobs:
       # Source components at their pinned commits (checked out as a local branch named
       # after their ref, which the version string of OpenMS is made from), with their
       # build dependencies; a published core's SDK and installer; payload artifacts of
-      # add-ons (gh run download, so the token reads the other repositories' runs).
+      # add-ons (gh run download). The GITHUB_TOKEN of this workflow cannot download the
+      # artifacts of other repositories: that needs the secret DIST_ARTIFACT_TOKEN, a token
+      # with Actions read access to the add-on repositories (only for artifact add-ons).
       - name: Fetch the Components
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.DIST_ARTIFACT_TOKEN || github.token }}
         run: |
           set -euo pipefail
           python3 tools/ci/fetch_components.py --manifest "$MANIFEST" --dest _src --install-deps
@@ -124,7 +126,10 @@ jobs:
         shell: bash
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          DIST_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          # what was checked out and built: on a pull request the merge commit
+          # (refs/pull/N/merge), whose manifest and superbuild went into the package
+          DIST_COMMIT: ${{ github.sha }}
+          DIST_PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -141,7 +146,9 @@ jobs:
               "name": field("Package"),
               "version": field("Version"),
           }
-          record["distribution"] = {"commit": os.environ["DIST_COMMIT"], "manifest": os.environ["MANIFEST"]}
+          record["distribution"] = {"commit": os.environ["DIST_COMMIT"], "ref": os.environ["GITHUB_REF"], "manifest": os.environ["MANIFEST"]}
+          if os.environ.get("DIST_PR_HEAD"):
+              record["distribution"]["pull_request_head"] = os.environ["DIST_PR_HEAD"]
           record["run"] = os.environ["RUN_URL"]
           record["runner"] = {"os": os.environ.get("ImageOS", ""), "image_version": os.environ.get("ImageVersion", "")}
           json.dump(record, open("build/build-info.json", "w"), indent=2)

@@ -206,7 +206,15 @@ def fetch_artifact(comp, dest):
     out = os.path.join(dest, comp["name"] + "-artifact")
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
-    run(["gh", "run", "download", str(art["run_id"]), "--repo", art["repository"], "--name", art["name"], "--dir", out])
+    try:
+        run(["gh", "run", "download", str(art["run_id"]), "--repo", art["repository"], "--name", art["name"], "--dir", out])
+    except subprocess.CalledProcessError:
+        # Downloading an artifact of another repository needs a token with Actions read
+        # access to that repository; the GITHUB_TOKEN of a workflow covers its own one only.
+        sys.exit(f"ERROR: {comp['name']}: cannot download the artifact {art['name']} of run {art['run_id']} of "
+                 f"{art['repository']}. It may have expired (artifacts are kept for a limited time), or the "
+                 f"token (GH_TOKEN) has no Actions read access to {art['repository']}: in the CI of "
+                 f"OpenMS-Distribution, set the secret DIST_ARTIFACT_TOKEN.")
     payloads = [f for f in os.listdir(out) if f.endswith("-payload.tar.gz")]
     metas = [f for f in os.listdir(out) if f.endswith("-payload.json")]
     if len(payloads) != 1 or len(metas) != 1:
