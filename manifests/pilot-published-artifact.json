@@ -1,0 +1,32 @@
+{
+  "comment": "Pilot of the published core and artifact add-on modes (README.md, Manifest): the OpenMS nightly 2026.12.03 (develop 414eb811, the first nightly without MetaProSIP) as published core, OpenMS-TOPP-GUI built from source against its SDK, and OpenMS-MetaProSIP as the runtime payload its CI built and tested against that nightly (main 0a84f6b, SDK mode). Pinned folders and artifacts expire (archive retention of nightlies, 90 days for the artifact): a record of the pilot, not a manifest to build later.",
+  "version": "3.7.0",
+  "components": [
+    {
+      "name": "OpenMS",
+      "kind": "core",
+      "deb_package": "openms",
+      "published": {"channel": "nightly", "version": "2026.12.03"}
+    },
+    {
+      "name": "OpenMS-TOPP-GUI",
+      "kind": "addon",
+      "repository": "https://github.com/OpenMS/OpenMS-TOPP-GUI.git",
+      "ref": "develop",
+      "commit": "5e581957e3e265099bfac2b0c616e937716cdf59",
+      "deb_package": "openms-gui",
+      "packaged_components": ["library_gui", "GUIApplications", "doc_gui"]
+    },
+    {
+      "name": "OpenMS-MetaProSIP",
+      "kind": "addon",
+      "deb_package": "openms-metaprosip",
+      "artifact": {
+        "repository": "OpenMS/OpenMS-MetaProSIP",
+        "run_id": 47056224980,
+        "name": "MetaProSIP-payload-Linux-X64",
+        "sha256": "7d9d61a4115d6e6a2dbade9a500d59b0ced37a5cd410d519370567f8503ad108"
+      }
+    }
+  ]
+}
