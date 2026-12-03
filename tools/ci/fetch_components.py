@@ -227,7 +227,7 @@ def fetch_artifact(comp, dest):
         "mode": "artifact",
         "repository": art["repository"],
         "run_id": art["run_id"],
-        "name": art["name"],
+        "artifact_name": art["name"],
         "sha256": actual,
         "tool": meta.get("tool"),
         "core": meta.get("core"),
@@ -253,7 +253,8 @@ def main():
         else:
             a, r = fetch_source(comp, args.dest, args.install_deps)
         cmake_args += a
-        record["components"].append({"name": comp["name"], "kind": comp["kind"], **r})
+        ## the component's name and kind last: no record of a mode may replace them
+        record["components"].append({**r, "name": comp["name"], "kind": comp["kind"]})
     with open(os.path.join(args.dest, "cmake-args.txt"), "w") as f:
         f.write("\n".join(cmake_args) + "\n")
     with open(os.path.join(args.dest, "components.json"), "w") as f:
