@@ -69,6 +69,11 @@ package of that component alone, which the combined DEB replaces). Then one of:
 The add-ons must have the version of the core: they find it with `find_package(OpenMS <version>
 EXACT)`. A release pins tags' commits and a released core.
 
+`manifests/pilot-published-artifact.json` records the pilot of the published and artifact modes: the
+OpenMS nightly 2026.12.03 as published core, OpenMS-TOPP-GUI from source, and the MetaProSIP payload
+its CI built against that nightly. Build it with the `manifest` input of the workflow
+(`workflow_dispatch`). Its pins expire with the nightly folder and the artifact.
+
 ### Artifact add-ons
 
 An add-on payload (format 1) is a tarball of the add-on's runtime files relative to the
