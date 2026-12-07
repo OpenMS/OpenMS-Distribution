@@ -21,6 +21,12 @@ Bundles).
       --require-all, every add-on installer) and the installers in it, downloads them, and
       writes what was found. An add-on installer that is missing is left out with a warning,
       or is an error with --require-all (for a bundle that is published).
+      With --download, each add-on installer is checked against its record
+      (<installer>.json next to it, written by the add-on's release workflow): it must have
+      been built against this OpenMS installer (its sha256), since a folder can hold a later
+      build of OpenMS of the same day under the same name, and it must be the installer the
+      record describes. One that is not is left out like a missing one. One without a record
+      cannot be checked: a warning, or with --require-all left out.
 
   bundle.py nsis --info <json> --downloads <dir> --template bundle.nsi.in --out <bundle.nsi>
       Writes the NSIS script of the Windows bundle (compile it with makensis).
@@ -31,10 +37,10 @@ Bundles).
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
-import shutil
 import sys
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -63,6 +69,75 @@ def listing(url):
         text = response.read().decode("utf-8", "replace")
     names = re.findall(r'href="([^"?/][^"]*)"', text)
     return [n.rstrip("/") for n in names]
+
+
+def download(url, target):
+    """Downloads <url> to <target>; returns its sha256 and size."""
+    digest = hashlib.sha256()
+    with urllib.request.urlopen(url, timeout=600) as response, open(target, "wb") as out:
+        while True:
+            block = response.read(1 << 20)
+            if not block:
+                break
+            digest.update(block)
+            out.write(block)
+    size = os.path.getsize(target)
+    if size == 0:
+        fail(f"{url} is empty")
+    return digest.hexdigest(), size
+
+
+def read_record(url):
+    """The record of an add-on installer (format 1), or a reason why there is none to use."""
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            record = json.load(response)
+        if record.get("format") != 1:
+            return None, f"its record has format {record.get('format')!r}, not 1"
+        core_sha256 = record["core"]["installer"]["sha256"]
+        return {"file": record["installer"]["file"], "sha256": record["installer"]["sha256"],
+                "core_file": record["core"]["installer"]["file"], "core_sha256": core_sha256}, None
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return None, f"its record could not be read ({error})"
+
+
+def fetch_and_check(info, files, entries, require_all, directory):
+    """Downloads the installers of <entries> into <directory> and checks each add-on installer
+    against its record. Returns the entries that go into the bundle and the reasons for those
+    that do not."""
+    os.makedirs(directory, exist_ok=True)
+    core = entries[0]
+    print(f"Downloading {info['url']}/{core['file']}")
+    core["sha256"], core["size"] = download(f"{info['url']}/{core['file']}",
+                                            os.path.join(directory, core["file"]))
+    kept, dropped = [core], []
+    for e in entries[1:]:
+        if e["file"] + ".json" in files:
+            record, problem = read_record(f"{info['url']}/{e['file']}.json")
+        else:
+            record, problem = None, "it has no record of the OpenMS installer it was built against"
+        if record is not None:
+            if record["file"] != e["file"]:
+                problem = f"its record is that of {record['file']}"
+            elif record["core_sha256"] != core["sha256"]:
+                problem = (f"it was built against another build of OpenMS ({record['core_file']} with "
+                           f"sha256 {record['core_sha256']}, the folder has {core['sha256']})")
+        if problem and (record is not None or require_all):
+            dropped.append(f"{e['file']}: {problem}")
+            continue
+        print(f"Downloading {info['url']}/{e['file']}")
+        target = os.path.join(directory, e["file"])
+        e["sha256"], e["size"] = download(f"{info['url']}/{e['file']}", target)
+        if record is not None and e["sha256"] != record["sha256"]:
+            os.remove(target)
+            dropped.append(f"{e['file']}: its sha256 {e['sha256']} is not the one of its record "
+                           f"({record['sha256']}; an upload in progress?)")
+            continue
+        e["verified"] = record is not None
+        if problem:
+            warn(f"{e['file']}: {problem}; it is bundled without that check.")
+        kept.append(e)
+    return kept, dropped
 
 
 def installer_components(manifest):
@@ -128,26 +203,29 @@ def cmd_resolve(args):
             if args.folder != "latest":
                 fail(f"{args.channel}/{folder} has no {', '.join(missing)}")
             continue
+        info = {"channel": args.channel, "folder": folder, "fullstring": fullstring,
+                "platform": args.platform, "url": f"{channel_url}/{folder}"}
+        rejected = []
+        if args.download:
+            entries, rejected = fetch_and_check(info, files, entries, args.require_all, args.download)
+            if rejected and args.require_all:
+                for e in entries:
+                    os.remove(os.path.join(args.download, e["file"]))
+                if args.folder != "latest":
+                    fail(f"{args.channel}/{folder}: " + "; ".join(rejected))
+                warn(f"{args.channel}/{folder} is passed over: " + "; ".join(rejected))
+                continue
         break
     else:
         fail(f"no folder of {channel_url} ({', '.join(folders) or 'none'}) has the installers")
 
     for name in missing:
         warn(f"{args.channel}/{folder} has no {name}; the bundle is made without it.")
-    info = {"channel": args.channel, "folder": folder, "fullstring": fullstring,
-            "platform": args.platform, "url": f"{channel_url}/{folder}",
-            "installers": entries, "missing": missing}
-    if args.download:
-        os.makedirs(args.download, exist_ok=True)
-        for e in entries:
-            target = os.path.join(args.download, e["file"])
-            print(f"Downloading {info['url']}/{e['file']}")
-            with urllib.request.urlopen(f"{info['url']}/{e['file']}", timeout=600) as response, \
-                    open(target, "wb") as out:
-                shutil.copyfileobj(response, out, 1 << 20)
-            e["size"] = os.path.getsize(target)
-            if e["size"] == 0:
-                fail(f"{e['file']} is empty")
+    for reason in rejected:
+        warn(f"{args.channel}/{folder}: {reason}; the bundle is made without it.")
+    if not args.download:
+        print("note: without --download, the add-on installers are not checked against their records")
+    info.update({"installers": entries, "missing": missing + [r.split(":", 1)[0] for r in rejected]})
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w") as f:
         json.dump(info, f, indent=2)
@@ -180,7 +258,7 @@ def cmd_nsis(args):
     File "${{DOWNLOADS}}\\{e['file']}"
     DetailPrint "Installing {e['title']} into $CoreDir ..."
     ClearErrors
-    ExecWait '"$PLUGINSDIR\\{e['file']}" /S /$CoreMode' $1
+    ExecWait '"$PLUGINSDIR\\{e['file']}" /S /allusers' $1
     ${{If}} ${{Errors}}
     ${{OrIf}} $1 != 0
         !insertmacro BundleFail "The installer of {e['title']} failed (exit code $1). OpenMS and the add-ons before it are installed."

@@ -3,20 +3,22 @@
 ## tools/bundle/bundle.py nsis fills in the @...@ values and one section per add-on.
 ##
 ## It contains the installers of one folder of the archive server, unchanged, and
-## runs them in order:
-##   1. the OpenMS installer, with its own pages, where the user chooses the folder
-##      and whether OpenMS is installed for all users or for the current user
-##      (with /S silently: /allusers, or /currentuser if given, and /D=<folder> if
-##      given);
-##   2. each selected add-on installer, silently, into that installation and in its
-##      mode (/S /allusers or /S /currentuser), which it finds in the registry.
+## runs them in order, for all users:
+##   1. the OpenMS installer with /allusers, with its own pages, where the user
+##      chooses the folder (with /S silently, and /D=<folder> if given);
+##   2. each selected add-on installer, silently (/S /allusers), into that
+##      installation, which it finds in the registry.
 ## It installs nothing itself and has no uninstaller: OpenMS and each add-on have
 ## their own entries in the list of installed programs, and the uninstaller of
 ## OpenMS removes the add-ons first (every uninstall-*.exe in its folder).
 ##
 ## It runs as administrator: an add-on installer cannot ask for administrator
-## rights in silent mode, which an installation for all users needs. Without them,
-## use the installers of OpenMS and the add-ons one by one.
+## rights in silent mode, which an installation for all users needs. It offers no
+## installation for the current user: elevated with the account of an
+## administrator, "the current user" would be that administrator, and two
+## installations of the same version (all users and current user) would leave it
+## unclear which one the add-ons go into. For an installation for the current
+## user, use the installers of OpenMS and the add-ons one by one.
 ##############################################################################
 
 Unicode true
@@ -36,13 +38,13 @@ ShowInstDetails show
 !include FileFunc.nsh
 !include x64.nsh
 
-## The uninstall key the OpenMS installer writes (NsisMultiUser), under HKLM (all users) or
-## HKCU (current user); DisplayVersion is in "<key> (current user)" for the latter.
+## The uninstall key the OpenMS installer writes (NsisMultiUser) for an installation for all
+## users, under HKLM
 !define CORE_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenMS"
 
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "OpenMS ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "This wizard installs OpenMS ${VERSION} with the add-ons @ADDON_TITLES@.$\r$\n$\r$\nIt starts the OpenMS installer first, where you choose the folder and whether OpenMS is installed for all users or only for you, and then installs the selected add-ons into that installation.$\r$\n$\r$\nOpenMS and each add-on appear in the list of installed programs; uninstalling OpenMS removes the add-ons as well.$\r$\n$\r$\n$_CLICK"
+!define MUI_WELCOMEPAGE_TEXT "This wizard installs OpenMS ${VERSION} with the add-ons @ADDON_TITLES@ for all users.$\r$\n$\r$\nIt starts the OpenMS installer first, where you choose the folder, and then installs the selected add-ons into that installation.$\r$\n$\r$\nOpenMS and each add-on appear in the list of installed programs; uninstalling OpenMS removes the add-ons as well. For an installation only for you, use the installers of OpenMS and the add-ons one by one.$\r$\n$\r$\n$_CLICK"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
@@ -57,10 +59,7 @@ VIAddVersionKey /LANG=${LANG_ENGLISH} FileVersion "${VERSION}"
 VIAddVersionKey /LANG=${LANG_ENGLISH} FileDescription "OpenMS installer with add-ons"
 VIAddVersionKey /LANG=${LANG_ENGLISH} LegalCopyright ""
 
-## "allusers" or "currentuser": from the command line for the OpenMS installer in silent
-## mode, then the mode of the installation it made, for the add-on installers
-Var CmdMode
-Var CoreMode
+## the folder of the installation the OpenMS installer made
 Var CoreDir
 
 ## Stops with a message (not shown in silent mode) and exit code 2.
@@ -71,42 +70,20 @@ Var CoreDir
     Quit
 !macroend
 
-## Sets $CoreMode and $CoreDir to the installation of OpenMS ${VERSION} the OpenMS installer
-## made (in silent mode: in the mode given on the command line), or stops.
+## Sets $CoreDir to the installation of OpenMS ${VERSION} for all users the OpenMS installer
+## made, or stops.
 Function FindCore
     ReadRegStr $R0 HKLM "${CORE_UNINST_KEY}" "InstallLocation"
     ReadRegStr $R1 HKLM "${CORE_UNINST_KEY}" "DisplayVersion"
-    ReadRegStr $R2 HKCU "${CORE_UNINST_KEY}" "InstallLocation"
-    ReadRegStr $R3 HKCU "${CORE_UNINST_KEY} (current user)" "DisplayVersion"
-    ${If} $R3 == ""
-        ReadRegStr $R3 HKCU "${CORE_UNINST_KEY}" "DisplayVersion"
+    ${If} $R0 == ""
+    ${OrIf} $R1 != "${VERSION}"
+        !insertmacro BundleFail "OpenMS ${VERSION} is not installed for all users (the OpenMS installer was cancelled or installed nothing); no add-on was installed."
     ${EndIf}
-    ## (LogicLib combines ${AndIf}/${OrIf} from left to right, hence the nesting)
-    StrCpy $CoreMode ""
-    ${If} $R0 != ""
-    ${AndIf} $R1 == "${VERSION}"
-        ${If} $CmdMode == "allusers"
-        ${OrIfNot} ${Silent}
-            StrCpy $CoreMode "allusers"
-            StrCpy $CoreDir $R0
-        ${EndIf}
-    ${EndIf}
-    ${If} $CoreMode == ""
-    ${AndIf} $R2 != ""
-    ${AndIf} $R3 == "${VERSION}"
-        ${If} $CmdMode == "currentuser"
-        ${OrIfNot} ${Silent}
-            StrCpy $CoreMode "currentuser"
-            StrCpy $CoreDir $R2
-        ${EndIf}
-    ${EndIf}
-    ${If} $CoreMode == ""
-        !insertmacro BundleFail "OpenMS ${VERSION} is not installed (the OpenMS installer was cancelled or installed nothing); no add-on was installed."
-    ${EndIf}
+    StrCpy $CoreDir $R0
     ${IfNot} ${FileExists} "$CoreDir\bin\OpenMS.dll"
         !insertmacro BundleFail "The registry names $CoreDir as the folder of OpenMS ${VERSION}, but $CoreDir\bin\OpenMS.dll does not exist; no add-on was installed."
     ${EndIf}
-    DetailPrint "OpenMS ${VERSION} is installed in $CoreDir ($CoreMode)."
+    DetailPrint "OpenMS ${VERSION} is installed in $CoreDir."
 FunctionEnd
 
 Section "OpenMS ${VERSION}" SEC_Core
@@ -114,14 +91,15 @@ Section "OpenMS ${VERSION}" SEC_Core
     InitPluginsDir
     SetOutPath $PLUGINSDIR
     File "${DOWNLOADS}\@CORE_FILE@"
+    ## with its pages, but for all users only (NsisMultiUser fixes the mode given on the
+    ## command line)
+    StrCpy $0 '"$PLUGINSDIR\@CORE_FILE@" /allusers'
     ${If} ${Silent}
-        StrCpy $0 '"$PLUGINSDIR\@CORE_FILE@" /S /$CmdMode'
+        StrCpy $0 '$0 /S'
         ## /D=<folder> of the bundle's command line (it sets $INSTDIR), last and unquoted
         ${If} $INSTDIR != ""
             StrCpy $0 '$0 /D=$INSTDIR'
         ${EndIf}
-    ${Else}
-        StrCpy $0 '"$PLUGINSDIR\@CORE_FILE@"'
     ${EndIf}
     DetailPrint "Running the OpenMS installer ..."
     ClearErrors
@@ -157,8 +135,7 @@ Function .onInit
     ${IfNot} ${Errors}
         MessageBox MB_ICONINFORMATION "Usage:$\r$\n\
             $\r$\n\
-            /S$\t- silent mode: OpenMS for all users and every add-on$\r$\n\
-            /currentuser$\t- silent mode: OpenMS for the current user instead$\r$\n\
+            /S$\t- silent mode: OpenMS and every add-on, for all users$\r$\n\
             /D=<folder>$\t- silent mode: the folder of OpenMS (last, unquoted)$\r$\n\
             /?$\t- display this message$\r$\n\
             $\r$\n\
@@ -166,11 +143,12 @@ Function .onInit
         SetErrorLevel 0
         Quit
     ${EndIf}
+    ## (an earlier version of the bundle took /currentuser)
     ClearErrors
     ${GetOptions} $R0 "/currentuser" $R1
-    ${If} ${Errors}
-        StrCpy $CmdMode "allusers"
-    ${Else}
-        StrCpy $CmdMode "currentuser"
+    ${IfNot} ${Errors}
+        MessageBox MB_ICONSTOP "This installer installs OpenMS for all users only. For an installation for the current user, use the installers of OpenMS and the add-ons one by one." /SD IDOK
+        SetErrorLevel 2
+        Quit
     ${EndIf}
 FunctionEnd

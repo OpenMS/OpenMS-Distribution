@@ -187,13 +187,17 @@ signatures and their uninstallers stay those of the components. `.github/workflo
 makes them with `tools/bundle/bundle.py`:
 
 - **Windows** (`OpenMS-Bundle-<version>-Win64.exe`, `tools/bundle/bundle.nsi.in`): an NSIS
-  setup that contains the installers and runs them in order: the OpenMS installer with its own
-  pages (folder, all users or current user), then each selected add-on installer silently,
-  into that installation and in its mode. It installs nothing itself and has no uninstaller:
-  OpenMS and each add-on keep their entries in the list of installed programs, and the OpenMS
-  uninstaller removes the add-ons first (every `uninstall-*.exe` of its folder). `/S` installs
-  everything silently (OpenMS for all users; `/currentuser`, `/D=<folder>`). It runs as
-  administrator, because an add-on installer cannot ask for administrator rights in silent mode.
+  setup that contains the installers and runs them in order, for all users: the OpenMS
+  installer with its own pages (the folder; the mode fixed with `/allusers`), then each
+  selected add-on installer silently (`/S /allusers`) into that installation. It installs
+  nothing itself and has no uninstaller: OpenMS and each add-on keep their entries in the list
+  of installed programs, and the OpenMS uninstaller removes the add-ons first (every
+  `uninstall-*.exe` of its folder). `/S` installs everything silently (`/D=<folder>`). It runs
+  as administrator, because an add-on installer cannot ask for administrator rights in silent
+  mode. There is no installation for the current user: elevated with an administrator's
+  account, the current user would be that administrator, and an installation for all users of
+  the same version would leave it unclear where the add-ons go. That stays with the separate
+  installers.
 - **macOS** (`OpenMS-Bundle-<version>-macOS-Silicon.pkg`): one product archive with the
   component packages of all installers. The Distribution file is the core's, with the choices
   of each add-on as a group after the core's (`bundle.py distribution`); the add-ons' checks
@@ -207,7 +211,16 @@ The components and installers are the manifest components with the field `instal
 `<prefix>-<version>-Win64.exe` and `<prefix>-<version>-macOS-Silicon.pkg`, where `<version>` is
 the full version string of the core installer of the folder. The workflow takes the newest
 nightly folder by default (inputs `channel`, `folder`); an add-on installer that is missing
-there is left out with a warning, or fails the run with `require_all`. Each bundle is installed
+there is left out with a warning, or fails the run with `require_all`.
+
+An add-on installer is bundled only with the OpenMS installer it was built against. A folder
+can hold a later build of OpenMS of the same day under the same name, so the add-ons publish a
+record next to each installer, `<installer>.json` (format 1), with its sha256 and the OpenMS
+installer whose SDK it was built against (file, URL, sha256). `bundle.py resolve --download`
+compares that sha256 with the downloaded OpenMS installer, and the add-on installer with its
+record; one that does not match is left out like a missing one (with `require_all` and the
+folder `latest`, the folder before is tried). An add-on installer without a record cannot be
+checked: a warning, or with `require_all` left out. Each bundle is installed
 on a fresh runner and the tools of every component are started (`tools/bundle/smoke_test.sh`);
 on Windows the OpenMS uninstaller then has to remove OpenMS and every add-on.
 
