@@ -8,6 +8,8 @@ tests them together and builds one package. See `README.md`.
 - Build: `cmake --build build` (builds and tests every component; the core takes long)
 - Test: `ctest --test-dir build --output-on-failure` (the staged installation as a whole)
 - Package: `cmake --build build --target package`
+- Bundles (Windows/macOS): `.github/workflows/bundle.yml` with `tools/bundle/bundle.py`
+  (`resolve`, `nsis`, `distribution`) from the published installers of an archive folder
 
 ## Guidelines
 

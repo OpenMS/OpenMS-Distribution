@@ -9,7 +9,12 @@
       "ref": "develop",
       "commit": "9ad3eeb6df2a1db829ee424f924565cbd8a885fe",
       "deb_package": "openms",
-      "packaged_components": ["ALL"]
+      "packaged_components": ["ALL"],
+      "installer": {
+        "prefix": "OpenMS",
+        "title": "OpenMS",
+        "description": "The OpenMS libraries, the TOPP tools, the third-party search engines, the documentation and the example data"
+      }
     },
     {
       "name": "OpenMS-TOPP-GUI",
@@ -19,7 +24,12 @@
       "commit": "5e581957e3e265099bfac2b0c616e937716cdf59",
       "deb_package": "openms-gui",
       "packaged_components": ["library_gui", "GUIApplications", "doc_gui"],
-      "doc_target": "doc"
+      "doc_target": "doc",
+      "installer": {
+        "prefix": "OpenMS-GUI",
+        "title": "OpenMS GUI",
+        "description": "TOPPView, TOPPAS, INIFileEditor and the TOPP tools that need the GUI library"
+      }
     },
     {
       "name": "OpenMS-MetaProSIP",
@@ -29,7 +39,12 @@
       "commit": "569621266456e842a7908fd0f08b460f03cb012f",
       "deb_package": "openms-metaprosip",
       "packaged_components": ["MetaProSIP", "doc_metaprosip"],
-      "doc_target": "doc"
+      "doc_target": "doc",
+      "installer": {
+        "prefix": "OpenMS-MetaProSIP",
+        "title": "MetaProSIP",
+        "description": "The TOPP tool for protein-SIP experiments: labeled peptides and their stable isotope incorporation"
+      }
     }
   ]
 }

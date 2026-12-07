@@ -1,0 +1,176 @@
+##############################################################################
+## The combined Windows installer of OpenMS and its add-ons (OpenMS-Distribution).
+## tools/bundle/bundle.py nsis fills in the @...@ values and one section per add-on.
+##
+## It contains the installers of one folder of the archive server, unchanged, and
+## runs them in order:
+##   1. the OpenMS installer, with its own pages, where the user chooses the folder
+##      and whether OpenMS is installed for all users or for the current user
+##      (with /S silently: /allusers, or /currentuser if given, and /D=<folder> if
+##      given);
+##   2. each selected add-on installer, silently, into that installation and in its
+##      mode (/S /allusers or /S /currentuser), which it finds in the registry.
+## It installs nothing itself and has no uninstaller: OpenMS and each add-on have
+## their own entries in the list of installed programs, and the uninstaller of
+## OpenMS removes the add-ons first (every uninstall-*.exe in its folder).
+##
+## It runs as administrator: an add-on installer cannot ask for administrator
+## rights in silent mode, which an installation for all users needs. Without them,
+## use the installers of OpenMS and the add-ons one by one.
+##############################################################################
+
+Unicode true
+!define VERSION "@VERSION@"
+!define VERSION_LONG "@VERSION_LONG@"
+!define DOWNLOADS "@DOWNLOADS@"
+Name "OpenMS ${VERSION}"
+BrandingText "OpenMS ${VERSION} with @ADDON_TITLES@"
+OutFile "@OUTFILE@"
+RequestExecutionLevel admin
+## the installers are compressed already
+SetCompress off
+ShowInstDetails show
+
+!include MUI2.nsh
+!include LogicLib.nsh
+!include FileFunc.nsh
+!include x64.nsh
+
+## The uninstall key the OpenMS installer writes (NsisMultiUser), under HKLM (all users) or
+## HKCU (current user); DisplayVersion is in "<key> (current user)" for the latter.
+!define CORE_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenMS"
+
+!define MUI_ABORTWARNING
+!define MUI_WELCOMEPAGE_TITLE "OpenMS ${VERSION}"
+!define MUI_WELCOMEPAGE_TEXT "This wizard installs OpenMS ${VERSION} with the add-ons @ADDON_TITLES@.$\r$\n$\r$\nIt starts the OpenMS installer first, where you choose the folder and whether OpenMS is installed for all users or only for you, and then installs the selected add-ons into that installation.$\r$\n$\r$\nOpenMS and each add-on appear in the list of installed programs; uninstalling OpenMS removes the add-ons as well.$\r$\n$\r$\n$_CLICK"
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_COMPONENTS
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_LANGUAGE English
+
+VIProductVersion ${VERSION_LONG}
+VIAddVersionKey /LANG=${LANG_ENGLISH} ProductName "OpenMS"
+VIAddVersionKey /LANG=${LANG_ENGLISH} ProductVersion "${VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} CompanyName "OpenMS Developer Team"
+VIAddVersionKey /LANG=${LANG_ENGLISH} FileVersion "${VERSION}"
+VIAddVersionKey /LANG=${LANG_ENGLISH} FileDescription "OpenMS installer with add-ons"
+VIAddVersionKey /LANG=${LANG_ENGLISH} LegalCopyright ""
+
+## "allusers" or "currentuser": from the command line for the OpenMS installer in silent
+## mode, then the mode of the installation it made, for the add-on installers
+Var CmdMode
+Var CoreMode
+Var CoreDir
+
+## Stops with a message (not shown in silent mode) and exit code 2.
+!macro BundleFail _message
+    DetailPrint "${_message}"
+    MessageBox MB_ICONSTOP "${_message}" /SD IDOK
+    SetErrorLevel 2
+    Quit
+!macroend
+
+## Sets $CoreMode and $CoreDir to the installation of OpenMS ${VERSION} the OpenMS installer
+## made (in silent mode: in the mode given on the command line), or stops.
+Function FindCore
+    ReadRegStr $R0 HKLM "${CORE_UNINST_KEY}" "InstallLocation"
+    ReadRegStr $R1 HKLM "${CORE_UNINST_KEY}" "DisplayVersion"
+    ReadRegStr $R2 HKCU "${CORE_UNINST_KEY}" "InstallLocation"
+    ReadRegStr $R3 HKCU "${CORE_UNINST_KEY} (current user)" "DisplayVersion"
+    ${If} $R3 == ""
+        ReadRegStr $R3 HKCU "${CORE_UNINST_KEY}" "DisplayVersion"
+    ${EndIf}
+    ## (LogicLib combines ${AndIf}/${OrIf} from left to right, hence the nesting)
+    StrCpy $CoreMode ""
+    ${If} $R0 != ""
+    ${AndIf} $R1 == "${VERSION}"
+        ${If} $CmdMode == "allusers"
+        ${OrIfNot} ${Silent}
+            StrCpy $CoreMode "allusers"
+            StrCpy $CoreDir $R0
+        ${EndIf}
+    ${EndIf}
+    ${If} $CoreMode == ""
+    ${AndIf} $R2 != ""
+    ${AndIf} $R3 == "${VERSION}"
+        ${If} $CmdMode == "currentuser"
+        ${OrIfNot} ${Silent}
+            StrCpy $CoreMode "currentuser"
+            StrCpy $CoreDir $R2
+        ${EndIf}
+    ${EndIf}
+    ${If} $CoreMode == ""
+        !insertmacro BundleFail "OpenMS ${VERSION} is not installed (the OpenMS installer was cancelled or installed nothing); no add-on was installed."
+    ${EndIf}
+    ${IfNot} ${FileExists} "$CoreDir\bin\OpenMS.dll"
+        !insertmacro BundleFail "The registry names $CoreDir as the folder of OpenMS ${VERSION}, but $CoreDir\bin\OpenMS.dll does not exist; no add-on was installed."
+    ${EndIf}
+    DetailPrint "OpenMS ${VERSION} is installed in $CoreDir ($CoreMode)."
+FunctionEnd
+
+Section "OpenMS ${VERSION}" SEC_Core
+    SectionIn RO
+    InitPluginsDir
+    SetOutPath $PLUGINSDIR
+    File "${DOWNLOADS}\@CORE_FILE@"
+    ${If} ${Silent}
+        StrCpy $0 '"$PLUGINSDIR\@CORE_FILE@" /S /$CmdMode'
+        ## /D=<folder> of the bundle's command line (it sets $INSTDIR), last and unquoted
+        ${If} $INSTDIR != ""
+            StrCpy $0 '$0 /D=$INSTDIR'
+        ${EndIf}
+    ${Else}
+        StrCpy $0 '"$PLUGINSDIR\@CORE_FILE@"'
+    ${EndIf}
+    DetailPrint "Running the OpenMS installer ..."
+    ClearErrors
+    ExecWait $0 $1
+    ${If} ${Errors}
+        !insertmacro BundleFail "The OpenMS installer could not be started; nothing was installed."
+    ${EndIf}
+    ${If} $1 != 0
+        !insertmacro BundleFail "The OpenMS installer did not finish (exit code $1); no add-on was installed."
+    ${EndIf}
+    Delete "$PLUGINSDIR\@CORE_FILE@"
+    Call FindCore
+SectionEnd
+
+@ADDON_SECTIONS@
+
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+!insertmacro MUI_DESCRIPTION_TEXT ${SEC_Core} "@CORE_DESCRIPTION@"
+@ADDON_DESCRIPTIONS@
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
+
+Function .onInit
+    ${IfNot} ${RunningX64}
+        MessageBox MB_ICONSTOP "OpenMS needs a 64-bit Windows." /SD IDOK
+        SetErrorLevel 2
+        Quit
+    ${EndIf}
+    ## the registry of the 64-bit installers
+    SetRegView 64
+    ${GetParameters} $R0
+    ClearErrors
+    ${GetOptions} $R0 "/?" $R1
+    ${IfNot} ${Errors}
+        MessageBox MB_ICONINFORMATION "Usage:$\r$\n\
+            $\r$\n\
+            /S$\t- silent mode: OpenMS for all users and every add-on$\r$\n\
+            /currentuser$\t- silent mode: OpenMS for the current user instead$\r$\n\
+            /D=<folder>$\t- silent mode: the folder of OpenMS (last, unquoted)$\r$\n\
+            /?$\t- display this message$\r$\n\
+            $\r$\n\
+            Return codes: 0 installed, 1 cancelled, 2 an installer failed (see the message)."
+        SetErrorLevel 0
+        Quit
+    ${EndIf}
+    ClearErrors
+    ${GetOptions} $R0 "/currentuser" $R1
+    ${If} ${Errors}
+        StrCpy $CmdMode "allusers"
+    ${Else}
+        StrCpy $CmdMode "currentuser"
+    ${EndIf}
+FunctionEnd

@@ -1,0 +1,305 @@
+name: "Bundle the Installers"
+
+# The combined Windows and macOS installers of OpenMS and its add-ons (tools/bundle,
+# README.md: Bundles), made from the installers the components published in one folder of
+# archive.openms.de (the field "installer" of the manifest components):
+#   Windows  an NSIS setup that contains the installers and runs them in order (OpenMS with
+#            its own pages, then the add-ons silently into that installation);
+#   macOS    one product archive with the component packages of all installers (the
+#            add-ons as groups of choices after the core), signed and notarized when the
+#            Apple secrets are available.
+# Each bundle is then installed on a fresh runner and its tools are started; on Windows the
+# OpenMS uninstaller is run afterwards and has to remove the add-ons as well.
+#
+# Pull requests and pushes make the bundles from the newest nightly and leave out add-on
+# installers that are missing there (with a warning); require_all makes that an error.
+on:
+  workflow_dispatch:
+    inputs:
+      manifest:
+        description: "The manifest (its components with an 'installer')"
+        type: string
+        default: "manifest.json"
+      channel:
+        description: "The channel on the archive server: nightly, release or rc<N>"
+        type: string
+        default: "nightly"
+      folder:
+        description: "The folder: latest (the newest one with the installers), a nightly date YYYY.MM.DD or a release X.Y.Z"
+        type: string
+        default: "latest"
+      require_all:
+        description: "Fail when an add-on installer is missing instead of leaving it out"
+        type: boolean
+        default: false
+  push:
+    branches:
+      - main
+    paths:
+      - "tools/bundle/**"
+      - ".github/workflows/bundle.yml"
+      - "manifest.json"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "tools/bundle/**"
+      - ".github/workflows/bundle.yml"
+      - "manifest.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  MANIFEST: ${{ inputs.manifest || 'manifest.json' }}
+  CHANNEL: ${{ inputs.channel || 'nightly' }}
+  FOLDER: ${{ inputs.folder || 'latest' }}
+  REQUIRE_ALL: ${{ inputs.require_all && 'true' || 'false' }}
+
+jobs:
+  windows:
+    name: "Bundle (Windows)"
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Download the Installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$REQUIRE_ALL" == true ]]; then
+            args+=(--require-all)
+          fi
+          python -I tools/bundle/bundle.py resolve --manifest "$MANIFEST" --platform windows \
+            --channel "$CHANNEL" --folder "$FOLDER" "${args[@]}" \
+            --download "$RUNNER_TEMP/installers" --out "$RUNNER_TEMP/bundle/info.json"
+
+      - name: Make the Bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          fullstring=$(jq -r .fullstring "$RUNNER_TEMP/bundle/info.json")
+          python -I tools/bundle/bundle.py nsis --info "$RUNNER_TEMP/bundle/info.json" \
+            --downloads "$RUNNER_TEMP/installers" --template tools/bundle/bundle.nsi.in \
+            --outfile "$RUNNER_TEMP/bundle/OpenMS-Bundle-$fullstring-Win64.exe" \
+            --out "$RUNNER_TEMP/bundle.nsi"
+          "/c/Program Files (x86)/NSIS/makensis.exe" -V2 "$(cygpath -w "$RUNNER_TEMP/bundle.nsi")"
+          ls -l "$RUNNER_TEMP/bundle"
+
+      - name: Upload the Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-windows
+          path: ${{ runner.temp }}/bundle/
+          if-no-files-found: error
+
+  windows-smoke-test:
+    name: "Smoke Test the Bundle (Windows)"
+    needs: windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: tools/bundle
+          persist-credentials: false
+
+      - name: Download the Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: bundle-windows
+          path: ${{ runner.temp }}/bundle
+
+      # Silently: OpenMS for all users into its default folder, then every add-on.
+      - name: Install the Bundle
+        id: install
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\bundle\OpenMS-Bundle-*-Win64.exe" | Select-Object -First 1
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The bundle failed with exit code $($p.ExitCode)" }
+          $dir = (Get-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenMS').InstallLocation.TrimEnd('\')
+          Write-Output "OpenMS is installed in $dir"
+          "dir=$dir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Run the Tools
+        shell: bash
+        env:
+          INSTALL_DIR: ${{ steps.install.outputs.dir }}
+        run: |
+          set -euo pipefail
+          mapfile -t components < <(jq -r '.installers[].component' "$RUNNER_TEMP/bundle/info.json" | tr -d '\r')
+          bash tools/bundle/smoke_test.sh "$(cygpath -u "$INSTALL_DIR")" "${components[@]}"
+
+      # The uninstaller of OpenMS runs the uninstallers of the add-ons first. _?=<folder> runs
+      # it in place, so that Start-Process waits for it (it cannot delete itself then).
+      - name: Uninstall OpenMS
+        shell: pwsh
+        env:
+          INSTALL_DIR: ${{ steps.install.outputs.dir }}
+        run: |
+          $dir = $env:INSTALL_DIR
+          $p = Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S', '/allusers', "_?=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "The OpenMS uninstaller failed with exit code $($p.ExitCode)" }
+          $info = Get-Content "$env:RUNNER_TEMP\bundle\info.json" | ConvertFrom-Json
+          $errors = @()
+          foreach ($f in 'bin\OpenMS.dll', 'bin\FileInfo.exe', 'bin\TOPPView.exe', 'bin\MetaProSIP.exe', 'share\OpenMS\TOOLS') {
+            if (Test-Path (Join-Path $dir $f)) { $errors += "left behind: $f" }
+          }
+          $leftovers = Get-ChildItem $dir -Filter 'uninstall-*.exe' -ErrorAction SilentlyContinue
+          if ($leftovers) { $errors += "add-on uninstallers left behind: $($leftovers.Name -join ', ')" }
+          foreach ($key in 'OpenMS', 'OpenMS-GUI', 'OpenMS-MetaProSIP') {
+            if (Test-Path "HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$key") {
+              $errors += "the entry $key is still in the list of installed programs"
+            }
+          }
+          if ($errors.Count -gt 0) { throw ($errors -join "`n") }
+          Write-Output "OpenMS and the add-ons $($info.installers.component -join ', ') were uninstalled."
+
+  macos:
+    name: "Bundle (macOS)"
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Download the Installers
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=()
+          if [[ "$REQUIRE_ALL" == true ]]; then
+            args+=(--require-all)
+          fi
+          python3 -I tools/bundle/bundle.py resolve --manifest "$MANIFEST" --platform macos \
+            --channel "$CHANNEL" --folder "$FOLDER" "${args[@]}" \
+            --download "$RUNNER_TEMP/installers" --out "$RUNNER_TEMP/bundle/info.json"
+
+      - name: Import the Apple Installer Certificate
+        id: apple-certs
+        shell: bash
+        env:
+          INSTALLER_CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_CERT }}
+          INSTALLER_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_INSTALLER_PASSWORD }}
+          KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        run: |
+          if [[ -z "$INSTALLER_CERTIFICATE" ]]; then
+            echo "::warning::No Apple certificate (secret APPLE_DEVELOPER_ID_INSTALLER_CERT): the macOS bundle is neither signed nor notarized."
+            echo "has_cert=false" >>"$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "$INSTALLER_CERTIFICATE" | base64 --decode > installer_certificate.p12
+          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security list-keychains -d user -s build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
+          security set-keychain-settings -t 3600 -u build.keychain
+          security import installer_certificate.p12 -k build.keychain -P "$INSTALLER_CERTIFICATE_PASSWORD" -T /usr/bin/productsign -T /usr/bin/productbuild
+          security set-key-partition-list -S apple-tool:,apple:,productsign:,productbuild: -s -k "$KEYCHAIN_PASSWORD" build.keychain
+          rm -f installer_certificate.p12
+          echo "has_cert=true" >>"$GITHUB_OUTPUT"
+
+      # The installers are product archives: expanded, their Distribution files are merged
+      # (bundle.py distribution) and their component packages, flattened again, go into one
+      # product archive with the resources (welcome, license, ...) of the OpenMS installer.
+      # The component packages and the signatures of the binaries in them stay as they are.
+      - name: Make the Bundle
+        shell: bash
+        env:
+          HAVE_CERT: ${{ steps.apple-certs.outputs.has_cert }}
+          INSTALLER_IDENTITY: "Developer ID Installer: OpenMS Inc. (C64UCGJ5PL)"
+        run: |
+          set -euo pipefail
+          info="$RUNNER_TEMP/bundle/info.json"
+          work="$RUNNER_TEMP/bundle-work"
+          rm -rf "$work"
+          mkdir -p "$work/expanded" "$work/packages"
+          while IFS= read -r file; do
+            pkgutil --expand "$RUNNER_TEMP/installers/$file" "$work/expanded/$file"
+            for component in "$work/expanded/$file"/*.pkg; do
+              pkgutil --flatten "$component" "$work/packages/$(basename "$component")"
+            done
+          done < <(jq -r '.installers[].file' "$info")
+          python3 -I tools/bundle/bundle.py distribution --info "$info" \
+            --expanded "$work/expanded" --out "$work/Distribution"
+          core_file=$(jq -r '.installers[0].file' "$info")
+          fullstring=$(jq -r .fullstring "$info")
+          sign=()
+          if [[ "$HAVE_CERT" == true ]]; then
+            sign=(--sign "$INSTALLER_IDENTITY")
+          fi
+          productbuild --distribution "$work/Distribution" --package-path "$work/packages" \
+            --resources "$work/expanded/$core_file/Resources" "${sign[@]}" \
+            "$RUNNER_TEMP/bundle/OpenMS-Bundle-$fullstring-macOS-Silicon.pkg"
+          ls -l "$RUNNER_TEMP/bundle"
+
+      - name: Notarize the Bundle
+        if: steps.apple-certs.outputs.has_cert == 'true'
+        shell: bash
+        env:
+          APPLE_APP_SPECIFIC_NOTARIZATION_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_NOTARIZATION_PASSWORD }}
+          TEAM_ID: "C64UCGJ5PL"
+        run: |
+          set -euo pipefail
+          pkg=$(ls "$RUNNER_TEMP"/bundle/OpenMS-Bundle-*-macOS-Silicon.pkg)
+          result=$(xcrun notarytool submit "$pkg" --apple-id apple@openms.de --team-id "$TEAM_ID" \
+                     --password "$APPLE_APP_SPECIFIC_NOTARIZATION_PASSWORD" --wait --output-format json)
+          echo "$result"
+          id=$(jq -r .id <<<"$result")
+          if [[ "$(jq -r .status <<<"$result")" != Accepted ]]; then
+            xcrun notarytool log "$id" --apple-id apple@openms.de --team-id "$TEAM_ID" \
+              --password "$APPLE_APP_SPECIFIC_NOTARIZATION_PASSWORD" || true
+            echo >&2 "ERROR: the notarization of $pkg was not accepted (every binary in the bundle has to be signed with a Developer ID and the hardened runtime)"
+            exit 1
+          fi
+          xcrun stapler staple "$pkg"
+          pkgutil --check-signature "$pkg"
+          spctl -a -vvv -t install "$pkg"
+
+      - name: Upload the Bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-macos
+          path: ${{ runner.temp }}/bundle/
+          if-no-files-found: error
+
+  macos-smoke-test:
+    name: "Smoke Test the Bundle (macOS)"
+    needs: macos
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: tools/bundle
+          persist-credentials: false
+
+      - name: Download the Bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: bundle-macos
+          path: ${{ runner.temp }}/bundle
+
+      - name: Install the Bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo installer -pkg "$(ls "$RUNNER_TEMP"/bundle/OpenMS-Bundle-*-macOS-Silicon.pkg)" -target /
+          pkgutil --pkgs | grep '^de\.openms\.'
+
+      - name: Run the Tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          info="$RUNNER_TEMP/bundle/info.json"
+          components=()
+          while IFS= read -r component; do
+            components+=("$component")
+          done < <(jq -r '.installers[].component' "$info")
+          bash tools/bundle/smoke_test.sh "/Applications/OpenMS-$(jq -r .fullstring "$info")" "${components[@]}"

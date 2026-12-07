@@ -6,8 +6,9 @@ installed OpenMS of the same version, such as
 [OpenMS-TOPP-GUI](https://github.com/OpenMS/OpenMS-TOPP-GUI) (TOPPView, TOPPAS, ...) and
 [OpenMS-MetaProSIP](https://github.com/OpenMS/OpenMS-MetaProSIP).
 
-**Status: pilot.** Linux x64, one DEB (or a tarball). Windows (NSIS) and macOS (productbuild,
-signing, notarization) follow once the Linux package is established.
+**Status: pilot.** Linux x64: one DEB (or a tarball), built here. Windows and macOS: combined
+installers ("bundles") of the published installers of the core and the add-ons (see
+[Bundles](#bundles)).
 
 ## How it works
 
@@ -60,7 +61,8 @@ the runs that built them, the DEB's checksum and version, and the run.
 ```
 
 Every component has `name`, `kind` (`core` — exactly one — or `addon`) and `deb_package` (the
-package of that component alone, which the combined DEB replaces). Then one of:
+package of that component alone, which the combined DEB replaces), and optionally `installer`
+(its Windows and macOS installers, for the [bundles](#bundles)). Then one of:
 
 | Mode | Fields | |
 |---|---|---|
@@ -175,6 +177,40 @@ Options:
 | `DIST_ADDON_PREFIX_PATH` | | further `CMAKE_PREFIX_PATH` entries of the add-ons (e.g. Qt) |
 | `DIST_STAGE_DIR` | `<build>/stage` | the staging prefix |
 
+## Bundles
+
+The combined Windows and macOS installers are made from the installers the components publish
+in one folder of archive.openms.de (`/OpenMSInstaller/<channel>/<folder>/`: the OpenMS
+installer and the add-on installers built against it, which install into its installation;
+see OpenMS-TOPP-GUI and OpenMS-MetaProSIP). They are taken as they are: their files, their
+signatures and their uninstallers stay those of the components. `.github/workflows/bundle.yml`
+makes them with `tools/bundle/bundle.py`:
+
+- **Windows** (`OpenMS-Bundle-<version>-Win64.exe`, `tools/bundle/bundle.nsi.in`): an NSIS
+  setup that contains the installers and runs them in order: the OpenMS installer with its own
+  pages (folder, all users or current user), then each selected add-on installer silently,
+  into that installation and in its mode. It installs nothing itself and has no uninstaller:
+  OpenMS and each add-on keep their entries in the list of installed programs, and the OpenMS
+  uninstaller removes the add-ons first (every `uninstall-*.exe` of its folder). `/S` installs
+  everything silently (OpenMS for all users; `/currentuser`, `/D=<folder>`). It runs as
+  administrator, because an add-on installer cannot ask for administrator rights in silent mode.
+- **macOS** (`OpenMS-Bundle-<version>-macOS-Silicon.pkg`): one product archive with the
+  component packages of all installers. The Distribution file is the core's, with the choices
+  of each add-on as a group after the core's (`bundle.py distribution`); the add-ons' checks
+  for an installed core are left out. Signed and notarized with the secrets
+  `APPLE_DEVELOPER_ID_INSTALLER_CERT`/`_PASSWORD`, `KEYCHAIN_PASSWORD` and
+  `APPLE_APP_SPECIFIC_NOTARIZATION_PASSWORD`; notarization requires every binary in it to be
+  signed with a Developer ID and the hardened runtime, i.e. signed installers of all components.
+
+The components and installers are the manifest components with the field `installer`:
+`{"prefix": "OpenMS-GUI", "title": "OpenMS GUI", "description": "..."}`, for the installers
+`<prefix>-<version>-Win64.exe` and `<prefix>-<version>-macOS-Silicon.pkg`, where `<version>` is
+the full version string of the core installer of the folder. The workflow takes the newest
+nightly folder by default (inputs `channel`, `folder`); an add-on installer that is missing
+there is left out with a warning, or fails the run with `require_all`. Each bundle is installed
+on a fresh runner and the tools of every component are started (`tools/bundle/smoke_test.sh`);
+on Windows the OpenMS uninstaller then has to remove OpenMS and every add-on.
+
 ## Adding an add-on
 
 An add-on is a CMake project that
@@ -188,7 +224,10 @@ An add-on is a CMake project that
   `tools/ci/payload.py`).
 
 Add it to the manifest (`kind: addon`, its `deb_package`, and `packaged_components` (with an
-optional `doc_target`), `artifact` or `payload`).
+optional `doc_target`), `artifact` or `payload`). For the bundles, it publishes Windows and
+macOS installers into the folder of the OpenMS installers it was built against (modelled on
+those of OpenMS-TOPP-GUI: installed into the core's installation, a Windows uninstaller named
+`uninstall-<name>.exe`), named in its `installer` field.
 
 ## License
 
