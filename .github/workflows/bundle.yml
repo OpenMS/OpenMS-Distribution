@@ -78,8 +78,18 @@ jobs:
             args+=(--require-all)
           fi
           python -I tools/bundle/bundle.py resolve --manifest "$MANIFEST" --platform windows \
-            --channel "$CHANNEL" --folder "$FOLDER" "${args[@]}" \
+            --channel "$CHANNEL" --folder "$FOLDER" ${args[@]+"${args[@]}"} \
             --download "$RUNNER_TEMP/installers" --out "$RUNNER_TEMP/bundle/info.json"
+
+      - name: Install NSIS
+        shell: bash
+        run: |
+          set -euo pipefail
+          # the NSIS of the OpenMS installers (8k strings, UltraModernUI), as their CI installs it
+          curl --no-progress-meter --fail --retry 3 --retry-all-errors -L \
+            -o "$RUNNER_TEMP/NSIS.tar.gz" https://raw.githubusercontent.com/OpenMS/NSIS/main/NSIS.tar.gz
+          7z x -so "$RUNNER_TEMP/NSIS.tar.gz" | 7z x -si -ttar -aoa -o"C:/Program Files (x86)/NSIS/"
+          rm "$RUNNER_TEMP/NSIS.tar.gz"
 
       - name: Make the Bundle
         shell: bash
@@ -174,12 +184,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # (an empty array is unset for bash 3.2 of macOS, hence ${args[@]+...} with set -u)
           args=()
           if [[ "$REQUIRE_ALL" == true ]]; then
             args+=(--require-all)
           fi
           python3 -I tools/bundle/bundle.py resolve --manifest "$MANIFEST" --platform macos \
-            --channel "$CHANNEL" --folder "$FOLDER" "${args[@]}" \
+            --channel "$CHANNEL" --folder "$FOLDER" ${args[@]+"${args[@]}"} \
             --download "$RUNNER_TEMP/installers" --out "$RUNNER_TEMP/bundle/info.json"
 
       - name: Import the Apple Installer Certificate
@@ -231,12 +242,13 @@ jobs:
             --expanded "$work/expanded" --out "$work/Distribution"
           core_file=$(jq -r '.installers[0].file' "$info")
           fullstring=$(jq -r .fullstring "$info")
+          # (an empty array is unset for bash 3.2 of macOS, hence ${sign[@]+...} with set -u)
           sign=()
           if [[ "$HAVE_CERT" == true ]]; then
             sign=(--sign "$INSTALLER_IDENTITY")
           fi
           productbuild --distribution "$work/Distribution" --package-path "$work/packages" \
-            --resources "$work/expanded/$core_file/Resources" "${sign[@]}" \
+            --resources "$work/expanded/$core_file/Resources" ${sign[@]+"${sign[@]}"} \
             "$RUNNER_TEMP/bundle/OpenMS-Bundle-$fullstring-macOS-Silicon.pkg"
           ls -l "$RUNNER_TEMP/bundle"
 
