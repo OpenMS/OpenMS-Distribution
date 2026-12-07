@@ -15,11 +15,13 @@ A manifest (`manifest.json` by default) pins every component. The superbuild
 (`CMakeLists.txt`, CMake `ExternalProject`) then:
 
 1. puts the **core** into a staging prefix (`<build>/stage`): built from source with its own
-   preset and vcpkg, or (*published*) unpacked from the DEB of an OpenMS nightly or release;
+   preset and vcpkg, by default in the configuration of the OpenMS release packages (see
+   below), or (*published*) unpacked from the DEB of an OpenMS nightly or release;
 2. puts each **add-on** into the same prefix: built from source against the core exactly as
    against any installed OpenMS (`find_package(OpenMS <version> EXACT)`), its tests run before
-   it is installed; or (*artifact*, *payload*) the runtime payload its own CI built and
-   tested, from a CI run or from the archive server, after checking it (see below). Every add-on registers its tools with its own
+   it is installed, and with a `doc_target` its documentation built before it is installed; or
+   (*artifact*, *payload*) the runtime payload its own CI built and tested, from a CI run or
+   from the archive server, after checking it (see below). Every add-on registers its tools with its own
    `share/OpenMS/TOOLS/<name>.tsv` next to the core's `OpenMS.tsv`;
 3. tests the staged installation as a whole (`ctest`): every tool name is registered once, every
    registered tool is installed, and every tool starts from the installation with a clean
@@ -62,13 +64,34 @@ package of that component alone, which the combined DEB replaces). Then one of:
 
 | Mode | Fields | |
 |---|---|---|
-| source | `repository`, `ref`, `commit`, `packaged_components` | Built here from `commit` (a full SHA). `ref` is the branch the commit is checked out as: the full version string of OpenMS (e.g. `3.7.0-pre-develop-<date>`) is made from it. `packaged_components`: the install components that go into the package (`ALL`: everything `cmake --install` installs, as the OpenMS DEB does). |
+| source | `repository`, `ref`, `commit`, `packaged_components`, add-ons: optional `doc_target` | Built here from `commit` (a full SHA). `ref` is the branch the commit is checked out as: the full version string of OpenMS (e.g. `3.7.0-pre-develop-<date>`) is made from it. `packaged_components`: the install components that go into the package (`ALL`: everything `cmake --install` installs, as the OpenMS DEB does). |
 | published (core) | `published: {"channel": "nightly"\|"release", "version": "<folder>"\|"latest"}` | The SDK and the installer DEB of that folder of archive.openms.de. They must come from one build (same version, same GNU build IDs of `libOpenMS`/`libOpenMS_CLI`). The add-ons built from source build against the SDK. |
 | artifact (add-on) | `artifact: {"repository": "<owner/name>", "run_id": <n>, "name": "<artifact>", "sha256": "<tarball>"}` | The runtime payload an add-on's CI uploaded (e.g. `MetaProSIP-payload-Linux-X64` of OpenMS-MetaProSIP, `tools/ci/payload.py` there). |
 | payload (add-on) | `payload: {"<arch>": {"url": "https://...-payload.tar.gz", "sha256": "<tarball>"}, ...}` | The runtime payload an add-on published on the archive server, per architecture (`x86_64`, `aarch64`; the build takes the one of its machine). The metadata is the `-payload.json` next to the tarball. OpenMS-MetaProSIP publishes its payloads next to the OpenMS nightlies and releases they were built against: `https://archive.openms.de/openms/OpenMSInstaller/<channel>/<folder>/OpenMS-MetaProSIP-<core>-Linux-<arch>-payload.tar.gz`; combine them with `published: {"channel": "<channel>", "version": "<folder>"}`. Unlike artifacts, they do not expire after 90 days. |
 
+An add-on built from source can name the target that builds its documentation
+(`"doc_target": "doc"`, e.g. `html-gui/` of OpenMS-TOPP-GUI, `html-metaprosip/` of
+OpenMS-MetaProSIP). It is configured with `ENABLE_DOCS=ON` and the tag file of the core
+documentation, with relative links to `../html` (the core documentation next to it in
+`share/doc`), and the target is built before the add-on is installed. The packaged components
+then include the documentation (`doc_gui`, `doc_metaprosip`). It needs doxygen
+(`fetch_components.py --install-deps` installs it with the add-on's dependencies).
+
 The add-ons must have the version of the core: they find it with `find_package(OpenMS <version>
 EXACT)`. A release pins tags' commits and a released core.
+
+### The configuration of a core built from source
+
+`DIST_CORE_CONFIG=release` (the default) builds the core like the OpenMS release workflow builds
+its packages: with the CI preset (`linux-x64-ci`, `linux-arm64-ci`: ONNX Runtime and the PeptDeep
+models, the Thermo bridge, SCIEX and timsTOF support, the HTML documentation with its tag file,
+the dependencies from vcpkg instead of vendored copies), without the checks only CI runs, and
+with the third-party tools of the submodule THIRDPARTY of OpenMS (Comet, Sage, Percolator, MSGF+,
+ThermoRawFileParser, ...), flattened for the platform (`cmake/flatten_thirdparty.cmake`) and
+packaged (`SEARCH_ENGINES_DIRECTORY`). The DEB then has what the official OpenMS DEB has. The
+first build of ONNX Runtime takes long; the vcpkg binary cache keeps it for later builds.
+`DIST_CORE_CONFIG=minimal` builds only the libraries and TOPP tools (quick, for trying the
+superbuild).
 
 `manifests/pilot-published-artifact.json` records the pilot of the published and artifact modes: the
 OpenMS nightly 2026.12.03 as published core, OpenMS-TOPP-GUI from source, and the MetaProSIP payload
@@ -146,7 +169,8 @@ Options:
 | `DIST_ARTIFACT_DIR_<component>` | | artifact or payload add-on: the downloaded payload and its metadata |
 | `DIST_ENABLE_TESTING` | `ON` | run the tests of each add-on built from source before installing it, and the staged-installation test |
 | `DIST_TEST_CORE` | `OFF` | also build and run the class and TOPP tests of a core built from source (long) |
-| `DIST_OPENMS_PRESET` | per host | the CMake preset of OpenMS a core built from source is configured with |
+| `DIST_CORE_CONFIG` | `release` | the configuration of a core built from source: `release` (that of the OpenMS release packages) or `minimal` |
+| `DIST_OPENMS_PRESET` | per host and `DIST_CORE_CONFIG` | the CMake preset of OpenMS a core built from source is configured with (`<platform>-ci`, or `<platform>-release` for `minimal`) |
 | `DIST_OPENMS_CMAKE_ARGS` | | further configure arguments of a core built from source (`;`-separated; a list value inside one argument with `\|`, e.g. `-DFOO=a\|b`) |
 | `DIST_ADDON_PREFIX_PATH` | | further `CMAKE_PREFIX_PATH` entries of the add-ons (e.g. Qt) |
 | `DIST_STAGE_DIR` | `<build>/stage` | the staging prefix |
@@ -163,8 +187,8 @@ An add-on is a CMake project that
 - optionally publishes a runtime payload from its CI (see OpenMS-MetaProSIP's
   `tools/ci/payload.py`).
 
-Add it to the manifest (`kind: addon`, its `deb_package`, and `packaged_components`,
-`artifact` or `payload`).
+Add it to the manifest (`kind: addon`, its `deb_package`, and `packaged_components` (with an
+optional `doc_target`), `artifact` or `payload`).
 
 ## License
 

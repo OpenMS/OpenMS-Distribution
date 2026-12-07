@@ -18,7 +18,8 @@
       "ref": "develop",
       "commit": "5e581957e3e265099bfac2b0c616e937716cdf59",
       "deb_package": "openms-gui",
-      "packaged_components": ["library_gui", "GUIApplications", "doc_gui"]
+      "packaged_components": ["library_gui", "GUIApplications", "doc_gui"],
+      "doc_target": "doc"
     },
     {
       "name": "OpenMS-MetaProSIP",
@@ -27,7 +28,8 @@
       "ref": "main",
       "commit": "569621266456e842a7908fd0f08b460f03cb012f",
       "deb_package": "openms-metaprosip",
-      "packaged_components": ["MetaProSIP", "doc_metaprosip"]
+      "packaged_components": ["MetaProSIP", "doc_metaprosip"],
+      "doc_target": "doc"
     }
   ]
 }

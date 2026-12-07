@@ -62,20 +62,37 @@ set(DIST_STAGE_DIR "${PROJECT_BINARY_DIR}/stage" CACHE PATH "The staging prefix 
 set(DIST_BUILD_TYPE "Release" CACHE STRING "CMAKE_BUILD_TYPE of the add-ons (the core uses its preset)")
 set(DIST_ADDON_PREFIX_PATH "" CACHE STRING "Further CMAKE_PREFIX_PATH entries of the add-ons (';'-separated), e.g. Qt")
 set(DIST_OPENMS_CMAKE_ARGS "" CACHE STRING "Further configure arguments of the core built from source (';'-separated; a list value inside one argument with '|', e.g. -DFOO=a|b)")
+set(DIST_CORE_CONFIG "release" CACHE STRING "The configuration of a core built from source: release (that of the OpenMS release packages) or minimal (libraries and TOPP tools only, quick)")
+set_property(CACHE DIST_CORE_CONFIG PROPERTY STRINGS release minimal)
+if(NOT DIST_CORE_CONFIG MATCHES "^(release|minimal)$")
+  message(FATAL_ERROR "DIST_CORE_CONFIG must be release or minimal (is '${DIST_CORE_CONFIG}')")
+endif()
 set(DIST_CORE_SDK_DIR "" CACHE PATH "Published core: the unpacked OpenMS SDK (tools/ci/fetch_components.py)")
 set(DIST_CORE_DEB "" CACHE FILEPATH "Published core: the OpenMS installer DEB of the same build as the SDK")
 
-## The preset of the core (CMakePresets.json of OpenMS)
+## The preset of the core (CMakePresets.json of OpenMS): for the release configuration the
+## CI preset, which the OpenMS release workflow builds its packages with
+## (.github/actions/build there); for the minimal one the plain release preset.
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64)$")
-  set(_default_preset linux-arm64-release)
+  set(_preset_platform linux-arm64)
 elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Linux")
-  set(_default_preset linux-x64-release)
+  set(_preset_platform linux-x64)
 elseif(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
-  set(_default_preset macos-arm64-release)
+  set(_preset_platform macos-arm64)
 else()
-  set(_default_preset windows-x64-release)
+  set(_preset_platform windows-x64)
 endif()
-set(DIST_OPENMS_PRESET "${_default_preset}" CACHE STRING "The CMake preset of OpenMS the core is configured with")
+if(DIST_CORE_CONFIG STREQUAL "release")
+  set(_default_preset ${_preset_platform}-ci)
+else()
+  set(_default_preset ${_preset_platform}-release)
+endif()
+set(DIST_OPENMS_PRESET "" CACHE STRING "The CMake preset of OpenMS the core is configured with (empty: ${_preset_platform}-ci for DIST_CORE_CONFIG=release, ${_preset_platform}-release for minimal)")
+if(DIST_OPENMS_PRESET)
+  set(_core_preset "${DIST_OPENMS_PRESET}")
+else()
+  set(_core_preset "${_default_preset}")
+endif()
 
 #------------------------------------------------------------------------------
 # The manifest
@@ -107,12 +124,14 @@ foreach(_i RANGE ${_last})
   _dist_json_or(_published "" components ${_i} published)
   _dist_json_or(_artifact "" components ${_i} artifact)
   _dist_json_or(_payload "" components ${_i} payload)
+  _dist_json_or(_doc_target "" components ${_i} doc_target)
   string(MAKE_C_IDENTIFIER "${_name}" _id)
   set(DIST_${_id}_NAME "${_name}")
   set(DIST_${_id}_KIND "${_kind}")
   set(DIST_${_id}_REPOSITORY "${_repo}")
   set(DIST_${_id}_REF "${_ref}")
   set(DIST_${_id}_COMMIT "${_commit}")
+  set(DIST_${_id}_DOC_TARGET "${_doc_target}")
   if(_deb_package STREQUAL "")
     string(TOLOWER "${_name}" _deb_package)
   endif()
@@ -246,7 +265,7 @@ endif()
 function(_dist_package_configure id)
   if(_component_package_type)
     ExternalProject_Add_Step(${id} package_configure
-      COMMAND ${CMAKE_COMMAND} -DPACKAGE_TYPE=${_component_package_type} <BINARY_DIR>
+      COMMAND ${CMAKE_COMMAND} -DPACKAGE_TYPE=${_component_package_type} ${ARGN} <BINARY_DIR>
       DEPENDEES install
       COMMENT "Reconfiguring ${DIST_${id}_NAME} for packaging (PACKAGE_TYPE=${_component_package_type})"
     )
@@ -259,8 +278,13 @@ endfunction()
 if(DIST_${DIST_CORE}_MODE STREQUAL "source")
   _dist_source_args(_core_source ${DIST_CORE})
   if(NOT DIST_SOURCE_DIR_${DIST_CORE})
-    ## the vcpkg registry of OpenMS (its history is needed for the version overrides)
-    list(APPEND _core_source GIT_SUBMODULES vcpkg)
+    ## the vcpkg registry of OpenMS (its history is needed for the version overrides);
+    ## THIRDPARTY for the release configuration (see the step 'thirdparty' below)
+    if(DIST_CORE_CONFIG STREQUAL "release")
+      list(APPEND _core_source GIT_SUBMODULES vcpkg THIRDPARTY)
+    else()
+      list(APPEND _core_source GIT_SUBMODULES vcpkg)
+    endif()
   endif()
   if(DIST_TEST_CORE)
     set(_core_testing -DENABLE_CLASS_TESTING=ON -DENABLE_TOPP_TESTING=ON)
@@ -269,28 +293,40 @@ if(DIST_${DIST_CORE}_MODE STREQUAL "source")
     set(_core_testing -DENABLE_CLASS_TESTING=OFF -DENABLE_TOPP_TESTING=OFF)
     set(_core_test_args)
   endif()
-  ## The configuration of the core is the one OpenMS-TOPP-GUI and OpenMS-MetaProSIP build
-  ## their CI core with (.github/actions/openms-core there): the libraries and the TOPP
-  ## tools, none of the optional dependencies that take long to build (ONNX Runtime, the
-  ## Thermo bridge).
+  if(DIST_CORE_CONFIG STREQUAL "release")
+    ## The configuration of the OpenMS release packages: the CI preset as the release
+    ## workflow of OpenMS uses it (ONNX Runtime, the Thermo bridge, SCIEX, timsTOF, the
+    ## documentation, the dependencies from vcpkg instead of the vendored copies), without
+    ## the checks only CI runs (installed-consumer test, header-set verification).
+    set(_core_config_args
+      -DOPENMS_TEST_INSTALLED_CONSUMER=OFF
+      -DOPENMS_VERIFY_INTERFACE_HEADER_SETS=OFF)
+  else()
+    ## The configuration OpenMS-TOPP-GUI and OpenMS-MetaProSIP build their source CI core
+    ## with (.github/actions/openms-core there): the libraries and the TOPP tools, none of
+    ## the optional dependencies that take long to build (ONNX Runtime, the Thermo bridge).
+    set(_core_config_args
+      "-DVCPKG_MANIFEST_FEATURES=isospec|eol-bspline|simde|nlohmann-json|sqlitecpp|opentims"
+      -DBUILD_TOPP_TOOLS=ON
+      -DINSTALL_OPENMS_EXAMPLES=ON
+      -DENABLE_DOCS=OFF
+      -DENABLE_TUTORIALS=OFF
+      -DOPENMS_TEST_INSTALLED_CONSUMER=OFF
+      -DOPENMS_VERIFY_INTERFACE_HEADER_SETS=OFF
+      -DWITH_ONNX=OFF
+      -DWITH_THERMO_RAW=OFF)
+  endif()
+  message(STATUS "${DIST_${DIST_CORE}_NAME}: configuration ${DIST_CORE_CONFIG} (preset ${_core_preset})")
   ExternalProject_Add(${DIST_CORE}
     ${_core_source}
     PREFIX "${PROJECT_BINARY_DIR}/${DIST_CORE}"
     BINARY_DIR "${PROJECT_BINARY_DIR}/${DIST_CORE}/build"
     LIST_SEPARATOR |
     CONFIGURE_COMMAND ${CMAKE_COMMAND} -E chdir <SOURCE_DIR>
-                      ${CMAKE_COMMAND} --preset ${DIST_OPENMS_PRESET} -B <BINARY_DIR>
+                      ${CMAKE_COMMAND} --preset ${_core_preset} -B <BINARY_DIR>
                       -DCMAKE_INSTALL_PREFIX=${DIST_STAGE_DIR}
-                      "-DVCPKG_MANIFEST_FEATURES=isospec|eol-bspline|simde|nlohmann-json|sqlitecpp|opentims"
-                      -DBUILD_TOPP_TOOLS=ON
-                      -DINSTALL_OPENMS_EXAMPLES=ON
+                      ${_core_config_args}
                       ${_core_testing}
-                      -DENABLE_DOCS=OFF
-                      -DENABLE_TUTORIALS=OFF
-                      -DOPENMS_TEST_INSTALLED_CONSUMER=OFF
-                      -DOPENMS_VERIFY_INTERFACE_HEADER_SETS=OFF
-                      -DWITH_ONNX=OFF
-                      -DWITH_THERMO_RAW=OFF
                       -DPACKAGE_TYPE=none
                       ${DIST_OPENMS_CMAKE_ARGS}
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR>
@@ -300,7 +336,28 @@ if(DIST_${DIST_CORE}_MODE STREQUAL "source")
     USES_TERMINAL_BUILD TRUE
   )
   _dist_checkout_ref(${DIST_CORE})
-  _dist_package_configure(${DIST_CORE})
+  if(DIST_CORE_CONFIG STREQUAL "release")
+    ## The search engines and other third-party tools of the release packages: the
+    ## submodule THIRDPARTY of OpenMS, flattened for this platform as the OpenMS CI does
+    ## (cmake/flatten_thirdparty.cmake). OpenMS installs them only with a package type,
+    ## so they go into the package (reconfigured with SEARCH_ENGINES_DIRECTORY), not into
+    ## the staging prefix.
+    set(_core_thirdparty_dir "${PROJECT_BINARY_DIR}/${DIST_CORE}/thirdparty")
+    ExternalProject_Add_Step(${DIST_CORE} thirdparty
+      COMMAND ${CMAKE_COMMAND} -DSOURCE=<SOURCE_DIR>/THIRDPARTY
+                               -DSYSTEM=${CMAKE_HOST_SYSTEM_NAME}
+                               -DPROCESSOR=${CMAKE_HOST_SYSTEM_PROCESSOR}
+                               -DDEST=${_core_thirdparty_dir}
+                               -P "${PROJECT_SOURCE_DIR}/cmake/flatten_thirdparty.cmake"
+      DEPENDEES download
+      DEPENDERS configure
+      DEPENDS "${PROJECT_SOURCE_DIR}/cmake/flatten_thirdparty.cmake"
+      COMMENT "Flattening THIRDPARTY of ${DIST_${DIST_CORE}_NAME} for ${CMAKE_HOST_SYSTEM_NAME} ${CMAKE_HOST_SYSTEM_PROCESSOR}"
+    )
+    _dist_package_configure(${DIST_CORE} -DSEARCH_ENGINES_DIRECTORY=${_core_thirdparty_dir})
+  else()
+    _dist_package_configure(${DIST_CORE})
+  endif()
   ## the add-ons build against the staged core
   set(_addon_core_prefix "${DIST_STAGE_DIR}")
 else()
@@ -328,6 +385,19 @@ endif()
 #------------------------------------------------------------------------------
 # The add-ons built from source: against the core like against any installed OpenMS
 #------------------------------------------------------------------------------
+## The documentation of an add-on (its manifest entry names the target that builds it,
+## doc_target): linked into the documentation of the core through the core's tag file, with
+## the location ../html, which is where the core documentation is relative to the add-on's
+## (html-gui/, html-metaprosip/ next to html/ in share/doc, as on the archive server). The
+## published core has it (from its installer), the source core in the release configuration.
+find_program(DIST_DOXYGEN_EXECUTABLE doxygen)
+set(_core_tagfile "${DIST_STAGE_DIR}/share/doc/OpenMS.tag")
+if(DIST_${DIST_CORE}_MODE STREQUAL "published" OR DIST_CORE_CONFIG STREQUAL "release")
+  set(_addon_doc_args "-DOPENMS_DOXYGEN_TAGFILE=${_core_tagfile}=../html")
+else()
+  set(_addon_doc_args "-DOPENMS_DOXYGEN_TAGFILE=")
+endif()
+
 set(_addon_prefix_path "${_addon_core_prefix}" ${DIST_ADDON_PREFIX_PATH})
 string(REPLACE ";" "|" _addon_prefix_path "${_addon_prefix_path}")
 set(_source_addons)
@@ -343,6 +413,17 @@ foreach(_id IN LISTS DIST_COMPONENTS)
   else()
     set(_addon_test_args)
   endif()
+  set(_doc_target "${DIST_${_id}_DOC_TARGET}")
+  if(_doc_target AND NOT DIST_DOXYGEN_EXECUTABLE)
+    message(WARNING "${DIST_${_id}_NAME}: no doxygen; its documentation (target ${_doc_target}) is not built "
+                    "and not packaged")
+    set(_doc_target "")
+  endif()
+  if(_doc_target)
+    set(_addon_docs -DENABLE_DOCS=ON ${_addon_doc_args})
+  else()
+    set(_addon_docs -DENABLE_DOCS=OFF)
+  endif()
   ExternalProject_Add(${_id}
     ${_addon_source}
     PREFIX "${PROJECT_BINARY_DIR}/${_id}"
@@ -354,12 +435,24 @@ foreach(_id IN LISTS DIST_COMPONENTS)
                -DCMAKE_INSTALL_PREFIX=${DIST_STAGE_DIR}
                -DOPENMS_TOPP_BIN_DIR=${DIST_STAGE_DIR}/bin
                -DPACKAGE_TYPE=none
-               -DENABLE_DOCS=OFF
+               ${_addon_docs}
     ${_addon_test_args}
     USES_TERMINAL_CONFIGURE TRUE
     USES_TERMINAL_BUILD TRUE
   )
   _dist_checkout_ref(${_id})
+  if(_doc_target)
+    ## before the installation: the documentation generators run the add-on's tools with
+    ## its build-tree tool registry, which would register them a second time once its
+    ## registry is in the staging prefix
+    ExternalProject_Add_Step(${_id} doc
+      COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target ${_doc_target}
+      DEPENDEES build
+      DEPENDERS install
+      USES_TERMINAL TRUE
+      COMMENT "Building the documentation of ${DIST_${_id}_NAME}"
+    )
+  endif()
   _dist_package_configure(${_id})
   list(APPEND _source_addons ${_id})
 endforeach()

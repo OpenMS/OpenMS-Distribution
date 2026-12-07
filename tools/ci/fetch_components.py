@@ -13,8 +13,10 @@
 Per component (see README.md, Manifest):
   source     cloned at its pinned commit into <dest>/<name>, checked out as a local branch
              named after its ref (the full version string of OpenMS is made from the branch
-             name); the core also gets the vcpkg submodule. --install-deps runs the
-             component's tools/ci/deps-ubuntu.sh.
+             name); the core also gets the submodules vcpkg and THIRDPARTY (the third-party
+             tools of the release configuration). --install-deps runs the component's
+             tools/ci/deps-ubuntu.sh (for an add-on with a doc_target with the
+             documentation dependencies).
   published  (core) the SDK and the DEB installer of an OpenMS nightly or release from
              archive.openms.de, which must come from one build: same version and the same
              GNU build IDs of libOpenMS/libOpenMS_CLI in both.
@@ -96,12 +98,16 @@ def fetch_source(comp, dest, install_deps):
     if head != commit:
         sys.exit(f"ERROR: {comp['name']}: checked out {head}, expected {commit}")
     if comp["kind"] == "core":
-        # the vcpkg registry of OpenMS; its history is needed for the version overrides
-        run(["git", "submodule", "update", "--init", "vcpkg"], cwd=path)
+        # the vcpkg registry of OpenMS (its history is needed for the version overrides) and
+        # the third-party tools the release configuration packages (DIST_CORE_CONFIG)
+        run(["git", "submodule", "update", "--init", "vcpkg", "THIRDPARTY"], cwd=path)
     if install_deps:
         script = os.path.join(path, "tools", "ci", "deps-ubuntu.sh")
         if os.path.exists(script):
-            flags = ["--skip-gui-deps"] if comp["kind"] == "core" else ["--skip-doc-deps"]
+            if comp["kind"] == "core":
+                flags = ["--skip-gui-deps"]
+            else:
+                flags = [] if comp.get("doc_target") else ["--skip-doc-deps"]
             run(["bash", script] + flags)
     return [f"-DDIST_SOURCE_DIR_{c_identifier(comp['name'])}={os.path.abspath(path)}"], {
         "mode": "source",
