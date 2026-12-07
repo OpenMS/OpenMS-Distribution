@@ -8,3 +8,5 @@
 *.rpm
 *.tar.gz
 _CPack_Packages
+# Python bytecode
+__pycache__/

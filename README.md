@@ -18,8 +18,8 @@ A manifest (`manifest.json` by default) pins every component. The superbuild
    preset and vcpkg, or (*published*) unpacked from the DEB of an OpenMS nightly or release;
 2. puts each **add-on** into the same prefix: built from source against the core exactly as
    against any installed OpenMS (`find_package(OpenMS <version> EXACT)`), its tests run before
-   it is installed; or (*artifact*) the runtime payload its own CI built and tested, after
-   checking it (see below). Every add-on registers its tools with its own
+   it is installed; or (*artifact*, *payload*) the runtime payload its own CI built and
+   tested, from a CI run or from the archive server, after checking it (see below). Every add-on registers its tools with its own
    `share/OpenMS/TOOLS/<name>.tsv` next to the core's `OpenMS.tsv`;
 3. tests the staged installation as a whole (`ctest`): every tool name is registered once, every
    registered tool is installed, and every tool starts from the installation with a clean
@@ -65,6 +65,7 @@ package of that component alone, which the combined DEB replaces). Then one of:
 | source | `repository`, `ref`, `commit`, `packaged_components` | Built here from `commit` (a full SHA). `ref` is the branch the commit is checked out as: the full version string of OpenMS (e.g. `3.7.0-pre-develop-<date>`) is made from it. `packaged_components`: the install components that go into the package (`ALL`: everything `cmake --install` installs, as the OpenMS DEB does). |
 | published (core) | `published: {"channel": "nightly"\|"release", "version": "<folder>"\|"latest"}` | The SDK and the installer DEB of that folder of archive.openms.de. They must come from one build (same version, same GNU build IDs of `libOpenMS`/`libOpenMS_CLI`). The add-ons built from source build against the SDK. |
 | artifact (add-on) | `artifact: {"repository": "<owner/name>", "run_id": <n>, "name": "<artifact>", "sha256": "<tarball>"}` | The runtime payload an add-on's CI uploaded (e.g. `MetaProSIP-payload-Linux-X64` of OpenMS-MetaProSIP, `tools/ci/payload.py` there). |
+| payload (add-on) | `payload: {"<arch>": {"url": "https://...-payload.tar.gz", "sha256": "<tarball>"}, ...}` | The runtime payload an add-on published on the archive server, per architecture (`x86_64`, `aarch64`; the build takes the one of its machine). The metadata is the `-payload.json` next to the tarball. OpenMS-MetaProSIP publishes its payloads next to the OpenMS nightlies and releases they were built against: `https://archive.openms.de/openms/OpenMSInstaller/<channel>/<folder>/OpenMS-MetaProSIP-<core>-Linux-<arch>-payload.tar.gz`; combine them with `published: {"channel": "<channel>", "version": "<folder>"}`. Unlike artifacts, they do not expire after 90 days. |
 
 The add-ons must have the version of the core: they find it with `find_package(OpenMS <version>
 EXACT)`. A release pins tags' commits and a released core.
@@ -74,7 +75,7 @@ OpenMS nightly 2026.12.03 as published core, OpenMS-TOPP-GUI from source, and th
 its CI built against that nightly. Build it with the `manifest` input of the workflow
 (`workflow_dispatch`). Its pins expire with the nightly folder and the artifact.
 
-### Artifact add-ons
+### Payload add-ons (artifact, payload)
 
 An add-on payload (format 1) is a tarball of the add-on's runtime files relative to the
 installation prefix, with a JSON file that lists them (paths, sizes, sha256), the tool commit,
@@ -97,6 +98,10 @@ nightly (or release) whose SDK the add-on was built against is the manifest's pu
 
 Staging a payload (or a published core) again in the same build tree, after a new pin or when a
 package type is added later, first removes the files the earlier run staged.
+
+The sha256 to pin is the one the metadata names (`payload.sha256` of the `-payload.json`), after
+checking it against the downloaded tarball, e.g.
+`curl -fsSL <url> | sha256sum`.
 
 Downloading the artifact of another repository needs a token with Actions read access to it; the
 `GITHUB_TOKEN` of a workflow covers its own repository only. In CI, set the repository secret
@@ -138,7 +143,7 @@ Options:
 | `DIST_MANIFEST` | `manifest.json` | the manifest |
 | `DIST_SOURCE_DIR_<component>` | | a checkout of a source component to build, e.g. `DIST_SOURCE_DIR_OpenMS_MetaProSIP` (the name with non-identifier characters replaced by `_`); without it, the pinned commit is cloned and checked out as the branch `ref` |
 | `DIST_CORE_SDK_DIR`, `DIST_CORE_DEB` | | published core: the unpacked SDK and the installer |
-| `DIST_ARTIFACT_DIR_<component>` | | artifact add-on: the downloaded artifact |
+| `DIST_ARTIFACT_DIR_<component>` | | artifact or payload add-on: the downloaded payload and its metadata |
 | `DIST_ENABLE_TESTING` | `ON` | run the tests of each add-on built from source before installing it, and the staged-installation test |
 | `DIST_TEST_CORE` | `OFF` | also build and run the class and TOPP tests of a core built from source (long) |
 | `DIST_OPENMS_PRESET` | per host | the CMake preset of OpenMS a core built from source is configured with |
@@ -158,8 +163,8 @@ An add-on is a CMake project that
 - optionally publishes a runtime payload from its CI (see OpenMS-MetaProSIP's
   `tools/ci/payload.py`).
 
-Add it to the manifest (`kind: addon`, its `deb_package`, and `packaged_components` or
-`artifact`).
+Add it to the manifest (`kind: addon`, its `deb_package`, and `packaged_components`,
+`artifact` or `payload`).
 
 ## License
 

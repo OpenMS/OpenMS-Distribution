@@ -15,10 +15,11 @@
 #      nightly or release, whose SDK the add-ons then build against;
 #   2. each add-on (OpenMS-TOPP-GUI, OpenMS-MetaProSIP, ...) goes into the same prefix:
 #      built from source against the core exactly as against any installed OpenMS
-#      (find_package), its tests run before it is installed; or (artifact) the runtime
-#      payload its own CI built and tested, after checking that it was built against
-#      exactly this core (GNU build IDs), that it is what its metadata lists, and that it
-#      overwrites nothing and registers no tool a second time (cmake/stage_artifact.cmake);
+#      (find_package), its tests run before it is installed; or (artifact, payload) the
+#      runtime payload its own CI built and tested, from a CI run or the archive server,
+#      after checking that it was built against exactly this core (GNU build IDs), that it
+#      is what its metadata lists, and that it overwrites nothing and registers no tool a
+#      second time (cmake/stage_artifact.cmake);
 #   3. the tests of this project check the staged installation as a whole (one tool
 #      registry, every registered tool present and starting without help);
 #   4. with DIST_PACKAGE_TYPE set, the components built from source are reconfigured with
@@ -105,6 +106,7 @@ foreach(_i RANGE ${_last})
   _dist_json_or(_deb_package "" components ${_i} deb_package)
   _dist_json_or(_published "" components ${_i} published)
   _dist_json_or(_artifact "" components ${_i} artifact)
+  _dist_json_or(_payload "" components ${_i} payload)
   string(MAKE_C_IDENTIFIER "${_name}" _id)
   set(DIST_${_id}_NAME "${_name}")
   set(DIST_${_id}_KIND "${_kind}")
@@ -131,8 +133,8 @@ foreach(_i RANGE ${_last})
     if(DIST_CORE)
       message(FATAL_ERROR "${DIST_MANIFEST}: more than one component of kind 'core' (${DIST_CORE}, ${_id})")
     endif()
-    if(_artifact)
-      message(FATAL_ERROR "${DIST_MANIFEST}: the core cannot be an artifact (use 'published')")
+    if(_artifact OR _payload)
+      message(FATAL_ERROR "${DIST_MANIFEST}: the core cannot be an artifact or payload (use 'published')")
     endif()
     set(DIST_CORE ${_id})
     list(PREPEND DIST_COMPONENTS ${_id})
@@ -146,10 +148,22 @@ foreach(_i RANGE ${_last})
     endif()
     list(APPEND DIST_COMPONENTS ${_id})
     set(DIST_${_id}_MODE source)
+    if(_artifact AND _payload)
+      message(FATAL_ERROR "${DIST_MANIFEST}: ${_name}: 'artifact' and 'payload' exclude each other")
+    endif()
     if(_artifact)
       set(DIST_${_id}_MODE artifact)
       string(JSON DIST_${_id}_ARTIFACT_SHA256 GET "${_artifact}" sha256)
       set(DIST_ARTIFACT_DIR_${_id} "" CACHE PATH "${_name}: the downloaded payload artifact (tools/ci/fetch_components.py)")
+    elseif(_payload)
+      ## a payload of the archive server is staged like an artifact: the pin of this
+      ## machine's architecture (the architecture names of the payloads, uname -m)
+      set(DIST_${_id}_MODE artifact)
+      string(JSON DIST_${_id}_ARTIFACT_SHA256 ERROR_VARIABLE _error GET "${_payload}" ${CMAKE_HOST_SYSTEM_PROCESSOR} sha256)
+      if(_error)
+        message(FATAL_ERROR "${DIST_MANIFEST}: ${_name}: no payload pinned for ${CMAKE_HOST_SYSTEM_PROCESSOR}")
+      endif()
+      set(DIST_ARTIFACT_DIR_${_id} "" CACHE PATH "${_name}: the downloaded payload (tools/ci/fetch_components.py)")
     endif()
   else()
     message(FATAL_ERROR "${DIST_MANIFEST}: component ${_name} has the unknown kind '${_kind}' (core or addon)")

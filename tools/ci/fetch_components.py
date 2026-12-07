@@ -20,6 +20,9 @@ Per component (see README.md, Manifest):
              GNU build IDs of libOpenMS/libOpenMS_CLI in both.
   artifact   (add-on) the runtime payload of a CI run of the add-on (gh run download), checked
              against the sha256 pinned in the manifest.
+  payload    (add-on) the runtime payload the add-on published on the archive server (its
+             <url> and the metadata next to it), for the architecture of this machine, checked
+             against the sha256 pinned in the manifest.
 
 Writes
   <dest>/cmake-args.txt     one -D argument per line for configuring the superbuild
@@ -235,6 +238,43 @@ def fetch_artifact(comp, dest):
     }
 
 
+# --------------------------------------------------------------------------- payload
+def fetch_payload(comp, dest):
+    arch = deb_arch()
+    pins = comp["payload"]
+    if arch not in pins:
+        sys.exit(f"ERROR: {comp['name']}: the manifest pins no payload for {arch} (has: {', '.join(sorted(pins))})")
+    pin = pins[arch]
+    url = pin["url"]
+    suffix = "-payload.tar.gz"
+    if not url.startswith("https://") or not url.endswith(suffix):
+        sys.exit(f"ERROR: {comp['name']}: the payload url must be https://...{suffix}, is '{url}'")
+    if not re.fullmatch(r"[0-9a-f]{64}", pin["sha256"]):
+        sys.exit(f"ERROR: {comp['name']}: 'sha256' must be the 64 hex digits of the tarball, is '{pin['sha256']}'")
+    meta_url = url[: -len(suffix)] + "-payload.json"
+    out = os.path.join(dest, comp["name"] + "-payload")
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    tarball = os.path.join(out, os.path.basename(url))
+    download(url, tarball)
+    actual = sha256(tarball)
+    if actual != pin["sha256"]:
+        sys.exit(f"ERROR: {comp['name']}: the payload {url} has sha256 {actual}, the manifest pins {pin['sha256']}")
+    meta_file = os.path.join(out, os.path.basename(meta_url))
+    download(meta_url, meta_file)
+    meta = json.load(open(meta_file))
+    # (cmake/stage_artifact.cmake checks the metadata in full: format, platform, the
+    # checksum of the tarball, the core build IDs and the file inventory)
+    return [f"-DDIST_ARTIFACT_DIR_{c_identifier(comp['name'])}={os.path.abspath(out)}"], {
+        "mode": "payload",
+        "url": url,
+        "sha256": actual,
+        "tool": meta.get("tool"),
+        "core": meta.get("core"),
+        "producer_run": meta.get("run"),
+    }
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--manifest", default="manifest.json")
@@ -250,6 +290,8 @@ def main():
             a, r = fetch_published(comp, args.dest)
         elif comp["kind"] == "addon" and "artifact" in comp:
             a, r = fetch_artifact(comp, args.dest)
+        elif comp["kind"] == "addon" and "payload" in comp:
+            a, r = fetch_payload(comp, args.dest)
         else:
             a, r = fetch_source(comp, args.dest, args.install_deps)
         cmake_args += a

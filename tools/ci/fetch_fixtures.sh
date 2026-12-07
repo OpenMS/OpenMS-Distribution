@@ -10,7 +10,7 @@
 # Checks out src/tests/topp of OpenMS-MetaProSIP (the inputs, reference files and
 # FuzzyDiff.ini of its TOPP tests) at the commit the packaged tool was built from, as
 # build-info.json records it: the pinned commit of a source build, or the tool commit of
-# a payload artifact.
+# a payload (CI artifact or archive server).
 #
 #   fetch_fixtures.sh <build-info.json> <destination>
 set -euo pipefail
@@ -29,9 +29,11 @@ if len(comps) != 1:
 c = comps[0]
 if c["mode"] == "source":
     repository, commit = c["repository"], c["commit"]
-elif c["mode"] == "artifact":
-    repository = "https://github.com/" + c["repository"] + ".git"
-    commit = (c.get("tool") or {}).get("commit", "")
+elif c["mode"] in ("artifact", "payload"):
+    # the repository and commit the payload was built from (recorded in its metadata)
+    tool = c.get("tool") or {}
+    repository = "https://github.com/" + (c.get("repository") or tool.get("repository", "")) + ".git"
+    commit = tool.get("commit", "")
 else:
     sys.exit(f"ERROR: unexpected mode {c['mode']} of OpenMS-MetaProSIP")
 if not commit:
