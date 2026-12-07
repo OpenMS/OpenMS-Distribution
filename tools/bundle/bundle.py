@@ -17,16 +17,23 @@ Bundles).
 
   bundle.py resolve --manifest manifest.json --platform windows|macos --channel nightly
                     [--folder latest|<folder>] [--require-all] [--download <dir>] --out <json>
-      Finds the folder (latest: the newest one with the OpenMS installer and, with
-      --require-all, every add-on installer) and the installers in it, downloads them, and
-      writes what was found. An add-on installer that is missing is left out with a warning,
-      or is an error with --require-all (for a bundle that is published).
-      With --download, each add-on installer is checked against its record
-      (<installer>.json next to it, written by the add-on's release workflow): it must have
-      been built against this OpenMS installer (its sha256), since a folder can hold a later
-      build of OpenMS of the same day under the same name, and it must be the installer the
-      record describes. One that is not is left out like a missing one. One without a record
-      cannot be checked: a warning, or with --require-all left out.
+      Finds the folder and the installers in it, downloads them, and writes what was found.
+      The folder latest is the newest of the 10 newest folders of the channel that has the
+      OpenMS installer of the platform (with --download, a non-empty one; with --require-all,
+      also every add-on installer, each passing the checks below).
+      With --download, each add-on installer is checked against its record (<installer>.json
+      next to it, written by the add-on's release workflow): it must have been built against
+      this OpenMS installer (its sha256), since a folder can hold a later build of OpenMS of
+      the same day under the same name, and it must be the installer the record describes.
+      Without --require-all, an add-on installer that is missing, empty, or does not match
+      its record (also a record of a build against an OpenMS built from source) is left out
+      with a warning; one without a usable record (none, or one that is no valid record of
+      format 1) is bundled with a warning, unchecked.
+      With --require-all (for a bundle that is published), each of these makes the folder
+      unusable: a given --folder fails the run, and with latest the folder before is tried.
+      An empty OpenMS installer makes the folder unusable either way. A download that fails
+      or is cut off (also of a listing or a record) stops the run instead: it says nothing
+      about the folder.
 
   bundle.py nsis --info <json> --downloads <dir> --template bundle.nsi.in --out <bundle.nsi>
       Writes the NSIS script of the Windows bundle (compile it with makensis).
@@ -38,6 +45,7 @@ Bundles).
 
 import argparse
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -63,53 +71,102 @@ def warn(message):
     print(prefix + message, file=sys.stderr)
 
 
+def transfer_failed(url, error):
+    """A failed or cut-off transfer stops the run. It says nothing about the folder, which a
+    later run can use: no folder is passed over and no installer left out because of it."""
+    fail(f"downloading {url} failed: {error}")
+
+
+def check_length(url, response, size):
+    # http.client returns a short body without an error when the server closes the
+    # connection early (unless the body is chunked)
+    expected = response.headers.get("Content-Length", "")
+    if expected.isdigit() and size != int(expected):
+        transfer_failed(url, f"the transfer ended after {size} of {expected} bytes")
+
+
+def fetch(url, timeout=60):
+    """The body of <url>."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            body = response.read()
+            check_length(url, response, len(body))
+    except (OSError, http.client.HTTPException) as error:
+        transfer_failed(url, error)
+    return body
+
+
 def listing(url):
     """The file and folder names of a directory listing of the archive server."""
-    with urllib.request.urlopen(url + "/", timeout=60) as response:
-        text = response.read().decode("utf-8", "replace")
+    text = fetch(url + "/").decode("utf-8", "replace")
     names = re.findall(r'href="([^"?/][^"]*)"', text)
     return [n.rstrip("/") for n in names]
 
 
 def download(url, target):
-    """Downloads <url> to <target>; returns its sha256 and size."""
-    digest = hashlib.sha256()
-    with urllib.request.urlopen(url, timeout=600) as response, open(target, "wb") as out:
-        while True:
-            block = response.read(1 << 20)
-            if not block:
-                break
-            digest.update(block)
-            out.write(block)
-    size = os.path.getsize(target)
-    if size == 0:
-        fail(f"{url} is empty")
+    """Downloads <url> to <target>; returns its sha256 and size (the caller decides about an
+    empty file)."""
+    digest, size = hashlib.sha256(), 0
+    with open(target, "wb") as out:
+        try:
+            with urllib.request.urlopen(url, timeout=600) as response:
+                while True:
+                    block = response.read(1 << 20)
+                    if not block:
+                        break
+                    digest.update(block)
+                    out.write(block)
+                    size += len(block)
+                check_length(url, response, size)
+        except (OSError, http.client.HTTPException) as error:
+            transfer_failed(url, error)
     return digest.hexdigest(), size
 
 
+def is_sha256(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
 def read_record(url):
-    """The record of an add-on installer (format 1), or a reason why there is none to use."""
+    """The record of an add-on installer (format 1), or a reason why there is none to use.
+    core_sha256 is None in a record of a build against an OpenMS built from source
+    (core.installer null). A record that cannot be downloaded stops the run (fetch)."""
     try:
-        with urllib.request.urlopen(url, timeout=60) as response:
-            record = json.load(response)
-        if record.get("format") != 1:
-            return None, f"its record has format {record.get('format')!r}, not 1"
-        core_sha256 = record["core"]["installer"]["sha256"]
-        return {"file": record["installer"]["file"], "sha256": record["installer"]["sha256"],
-                "core_file": record["core"]["installer"]["file"], "core_sha256": core_sha256}, None
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        return None, f"its record could not be read ({error})"
+        record = json.loads(fetch(url))
+    except ValueError as error:
+        return None, f"its record is not valid JSON ({error})"
+    if not isinstance(record, dict):
+        return None, "its record is no JSON object"
+    if record.get("format") != 1:
+        return None, f"its record has format {record.get('format')!r}, not 1"
+    installer, core = record.get("installer"), record.get("core")
+    if (not isinstance(installer, dict) or not isinstance(installer.get("file"), str)
+            or not is_sha256(installer.get("sha256")) or not isinstance(core, dict)
+            or "installer" not in core):
+        return None, "its record has no valid installer.file, installer.sha256 or core.installer"
+    result = {"file": installer["file"], "sha256": installer["sha256"],
+              "core_file": None, "core_sha256": None, "core_commit": core.get("commit")}
+    if core["installer"] is not None:
+        core_installer = core["installer"]
+        if (not isinstance(core_installer, dict) or not isinstance(core_installer.get("file"), str)
+                or not is_sha256(core_installer.get("sha256"))):
+            return None, "its record has no valid core.installer.file or core.installer.sha256"
+        result.update(core_file=core_installer["file"], core_sha256=core_installer["sha256"])
+    return result, None
 
 
 def fetch_and_check(info, files, entries, require_all, directory):
     """Downloads the installers of <entries> into <directory> and checks each add-on installer
     against its record. Returns the entries that go into the bundle and the reasons for those
-    that do not."""
+    that do not; the entries are None if the OpenMS installer itself is empty."""
     os.makedirs(directory, exist_ok=True)
     core = entries[0]
     print(f"Downloading {info['url']}/{core['file']}")
-    core["sha256"], core["size"] = download(f"{info['url']}/{core['file']}",
-                                            os.path.join(directory, core["file"]))
+    target = os.path.join(directory, core["file"])
+    core["sha256"], core["size"] = download(f"{info['url']}/{core['file']}", target)
+    if core["size"] == 0:
+        os.remove(target)
+        return None, [f"{core['file']}: it is empty (an upload in progress?)"]
     kept, dropped = [core], []
     for e in entries[1:]:
         if e["file"] + ".json" in files:
@@ -119,6 +176,9 @@ def fetch_and_check(info, files, entries, require_all, directory):
         if record is not None:
             if record["file"] != e["file"]:
                 problem = f"its record is that of {record['file']}"
+            elif record["core_sha256"] is None:
+                problem = (f"it was built against an OpenMS built from source (commit "
+                           f"{record['core_commit'] or 'unknown'}), not an OpenMS installer")
             elif record["core_sha256"] != core["sha256"]:
                 problem = (f"it was built against another build of OpenMS ({record['core_file']} with "
                            f"sha256 {record['core_sha256']}, the folder has {core['sha256']})")
@@ -128,6 +188,10 @@ def fetch_and_check(info, files, entries, require_all, directory):
         print(f"Downloading {info['url']}/{e['file']}")
         target = os.path.join(directory, e["file"])
         e["sha256"], e["size"] = download(f"{info['url']}/{e['file']}", target)
+        if e["size"] == 0:
+            os.remove(target)
+            dropped.append(f"{e['file']}: it is empty (an upload in progress?)")
+            continue
         if record is not None and e["sha256"] != record["sha256"]:
             os.remove(target)
             dropped.append(f"{e['file']}: its sha256 {e['sha256']} is not the one of its record "
@@ -208,6 +272,12 @@ def cmd_resolve(args):
         rejected = []
         if args.download:
             entries, rejected = fetch_and_check(info, files, entries, args.require_all, args.download)
+            if entries is None:
+                # no OpenMS installer to bundle (nothing of this folder is left in the downloads)
+                if args.folder != "latest":
+                    fail(f"{args.channel}/{folder}: " + "; ".join(rejected))
+                warn(f"{args.channel}/{folder} is passed over: " + "; ".join(rejected))
+                continue
             if rejected and args.require_all:
                 for e in entries:
                     os.remove(os.path.join(args.download, e["file"]))

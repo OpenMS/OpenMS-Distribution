@@ -210,19 +210,31 @@ The components and installers are the manifest components with the field `instal
 `{"prefix": "OpenMS-GUI", "title": "OpenMS GUI", "description": "..."}`, for the installers
 `<prefix>-<version>-Win64.exe` and `<prefix>-<version>-macOS-Silicon.pkg`, where `<version>` is
 the full version string of the core installer of the folder. The workflow takes the newest
-nightly folder by default (inputs `channel`, `folder`); an add-on installer that is missing
-there is left out with a warning, or fails the run with `require_all`.
+nightly folder with a non-empty OpenMS installer by default (inputs `channel`, `folder`; the 10
+newest folders are looked at).
 
-An add-on installer is bundled only with the OpenMS installer it was built against. A folder
-can hold a later build of OpenMS of the same day under the same name, so the add-ons publish a
-record next to each installer, `<installer>.json` (format 1), with its sha256 and the OpenMS
-installer whose SDK it was built against (file, URL, sha256). `bundle.py resolve --download`
-compares that sha256 with the downloaded OpenMS installer, and the add-on installer with its
-record; one that does not match is left out like a missing one (with `require_all` and the
-folder `latest`, the folder before is tried). An add-on installer without a record cannot be
-checked: a warning, or with `require_all` left out. Each bundle is installed
-on a fresh runner and the tools of every component are started (`tools/bundle/smoke_test.sh`);
-on Windows the OpenMS uninstaller then has to remove OpenMS and every add-on.
+An add-on installer with a usable record is bundled only with the OpenMS installer of that record. A
+folder can hold a later build of OpenMS of the same day under the same name, so the add-ons
+publish a record next to each installer, `<installer>.json` (format 1), with its sha256 and the
+OpenMS installer whose SDK it was built against (file, URL, sha256; `core.installer` is `null`
+for a build against an OpenMS built from source). `bundle.py resolve --download` compares that
+sha256 with the downloaded OpenMS installer, and the add-on installer with its record.
+
+- Without `require_all`, an add-on installer that is missing, empty or does not match its record
+  (or whose record names no OpenMS installer) is left out with a warning; one without a usable
+  record is bundled with a warning, unchecked (as the add-on installers published before the
+  records were).
+- With `require_all` (for a bundle that is published), each of these makes the folder unusable:
+  a given folder fails the run, and with `latest` the folder before is tried (among the 10
+  newest folders). So a folder whose add-on installers were published before the records cannot
+  be bundled with `require_all`.
+
+A download that fails or is cut off (also of a listing or a record) fails the run: it says
+nothing about the folder, so no folder is passed over and no installer left out because of it.
+
+Each bundle is installed on a fresh runner and the tools of every component are started
+(`tools/bundle/smoke_test.sh`); on Windows the OpenMS uninstaller then has to remove OpenMS and
+every add-on.
 
 ## Adding an add-on
 

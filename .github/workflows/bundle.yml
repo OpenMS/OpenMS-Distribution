@@ -11,8 +11,12 @@ name: "Bundle the Installers"
 # Each bundle is then installed on a fresh runner and its tools are started; on Windows the
 # OpenMS uninstaller is run afterwards and has to remove the add-ons as well.
 #
-# Pull requests and pushes make the bundles from the newest nightly and leave out add-on
-# installers that are missing there (with a warning); require_all makes that an error.
+# Pull requests and pushes make the bundles from the newest nightly. Each add-on installer is
+# checked against its record (<installer>.json: the OpenMS installer it was built against;
+# README.md, Bundles): one that is missing, empty or does not match is left out with a
+# warning, one without a usable record is bundled with a warning. With require_all each of
+# these makes the folder unusable: with the folder latest the folder before is tried, a given
+# folder fails the run. A download that fails or is cut off fails the run either way.
 on:
   workflow_dispatch:
     inputs:
@@ -25,11 +29,11 @@ on:
         type: string
         default: "nightly"
       folder:
-        description: "The folder: latest (the newest one with the installers), a nightly date YYYY.MM.DD or a release X.Y.Z"
+        description: "The folder: latest (the newest of the 10 newest folders with a non-empty OpenMS installer; with require_all also with every add-on installer, each matching its record), a nightly date YYYY.MM.DD or a release X.Y.Z"
         type: string
         default: "latest"
       require_all:
-        description: "Fail when an add-on installer is missing instead of leaving it out"
+        description: "Every add-on installer, checked against its record: else latest takes an older folder, a given folder fails"
         type: boolean
         default: false
   push:
