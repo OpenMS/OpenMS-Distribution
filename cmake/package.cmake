@@ -14,12 +14,32 @@
 # CMakeLists.txt). Nothing is rebuilt here.
 #------------------------------------------------------------------------------
 
+## The installation prefix of the package: /usr for the DEB (as the packages of the single
+## components), the root of the tarball otherwise. Set explicitly, because the trees below
+## (CPACK_INSTALLED_DIRECTORIES) are placed relative to the root of the package, not to
+## this prefix as the install components are.
+if(DIST_PACKAGE_TYPE STREQUAL "deb")
+  set(CPACK_PACKAGING_INSTALL_PREFIX "/usr")
+  set(_dist_tree_destination "usr")
+else()
+  set(CPACK_PACKAGING_INSTALL_PREFIX "/")
+  set(_dist_tree_destination ".")
+endif()
+
+## Components built here: their install components (manifest: packaged_components).
+## The published core and the payloads of add-ons: their unpacked trees, which are laid out
+## as an installation prefix.
 set(CPACK_INSTALL_CMAKE_PROJECTS)
+set(CPACK_INSTALLED_DIRECTORIES)
 foreach(_id IN LISTS DIST_COMPONENTS)
-  foreach(_component IN LISTS DIST_${_id}_PACKAGED_COMPONENTS)
-    list(APPEND CPACK_INSTALL_CMAKE_PROJECTS
-         "${PROJECT_BINARY_DIR}/${_id}/build" "${DIST_${_id}_NAME}" "${_component}" "/")
-  endforeach()
+  if(DIST_${_id}_MODE STREQUAL "source")
+    foreach(_component IN LISTS DIST_${_id}_PACKAGED_COMPONENTS)
+      list(APPEND CPACK_INSTALL_CMAKE_PROJECTS
+           "${PROJECT_BINARY_DIR}/${_id}/build" "${DIST_${_id}_NAME}" "${_component}" "/")
+    endforeach()
+  else()
+    list(APPEND CPACK_INSTALLED_DIRECTORIES "${DIST_${_id}_PAYLOAD_DIR}" "${_dist_tree_destination}")
+  endif()
 endforeach()
 
 set(CPACK_PACKAGE_NAME "OpenMS")
@@ -36,9 +56,17 @@ foreach(_id IN LISTS DIST_COMPONENTS)
 endforeach()
 list(JOIN _component_names ", " _component_names)
 
-## Read by cpack (CPACK_PROJECT_CONFIG_FILE): the full version string of the core is only
-## known once the core is configured, i.e. after this project was.
+## Read by cpack (CPACK_PROJECT_CONFIG_FILE): the full version string of a core built here is
+## only known once the core is configured, i.e. after this project was; that of a published
+## core is known now (its SDK).
 set(CPACK_DIST_CORE_BINARY_DIR "${PROJECT_BINARY_DIR}/${DIST_CORE}/build")
+set(CPACK_DIST_CORE_FULLSTRING "${DIST_CORE_FULLSTRING}")
+## the packages of the single components, which the combined one provides, replaces and
+## conflicts with (manifest: deb_package)
+set(CPACK_DIST_DEB_PACKAGES)
+foreach(_id IN LISTS DIST_COMPONENTS)
+  list(APPEND CPACK_DIST_DEB_PACKAGES "${DIST_${_id}_DEB_PACKAGE}")
+endforeach()
 ## this project enables no language, so CMAKE_SYSTEM_PROCESSOR is not set; the packages are
 ## built on the machine they are for
 set(CPACK_DIST_PROCESSOR "${CMAKE_HOST_SYSTEM_PROCESSOR}")
@@ -49,9 +77,9 @@ list(APPEND CPACK_PRE_BUILD_SCRIPTS "${PROJECT_SOURCE_DIR}/cmake/cpack_clean_run
 
 if(DIST_PACKAGE_TYPE STREQUAL "deb")
   set(CPACK_GENERATOR "DEB")
-  ## One package for the core and its add-ons. It contains the files of the packages
-  ## openms, openms-gui, openms-metaprosip, ..., so it provides, replaces and conflicts with
-  ## them (the version-specific Provides are added in cmake/cpack_project_config.cmake).
+  ## One package for the core and its add-ons. It contains the files of the packages of the
+  ## single components (openms, openms-gui, ...), so it provides, replaces and conflicts with
+  ## them (added with their versions in cmake/cpack_project_config.cmake).
   set(CPACK_DEBIAN_PACKAGE_NAME "openms-distribution")
   set(CPACK_DEBIAN_PACKAGE_MAINTAINER "OpenMS Inc <info@openms.de>")
   set(CPACK_DEBIAN_PACKAGE_SECTION "science")

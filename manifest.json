@@ -1,37 +1,50 @@
 {
-  "comment": "The components of the OpenMS distribution, each pinned to a branch, tag or commit. A release pins tags (v<version>). The add-ons must have the version of the core: they find it with find_package(OpenMS <version> EXACT).",
+  "comment": "The components of the OpenMS distribution. See README.md (Manifest) for the fields.",
   "version": "3.7.0",
   "components": [
     {
       "name": "OpenMS",
-      "repository": "https://github.com/OpenMS/OpenMS.git",
-      "ref": "claude/admiring-tesla-n9a3lm",
       "kind": "core",
-      "packaged_components": [
-        "ALL"
-      ]
+      "repository": "https://github.com/OpenMS/OpenMS.git",
+      "ref": "develop",
+      "commit": "88bce6fe0e25b16123982e37b549963bf9e2c8fd",
+      "deb_package": "openms",
+      "packaged_components": ["ALL"],
+      "installer": {
+        "prefix": "OpenMS",
+        "title": "OpenMS",
+        "description": "The OpenMS libraries, the TOPP tools, the third-party search engines, the documentation and the example data"
+      }
     },
     {
       "name": "OpenMS-TOPP-GUI",
+      "kind": "addon",
       "repository": "https://github.com/OpenMS/OpenMS-TOPP-GUI.git",
       "ref": "develop",
-      "kind": "addon",
-      "packaged_components": [
-        "library_gui",
-        "GUIApplications",
-        "doc_gui"
-      ]
+      "commit": "174db51ce1e848ca72d99d19be87523ec00236d4",
+      "deb_package": "openms-gui",
+      "packaged_components": ["library_gui", "GUIApplications", "doc_gui"],
+      "doc_target": "doc",
+      "installer": {
+        "prefix": "OpenMS-GUI",
+        "title": "OpenMS GUI",
+        "description": "TOPPView, TOPPAS, INIFileEditor and the TOPP tools that need the GUI library"
+      }
     },
     {
       "name": "OpenMS-MetaProSIP",
-      "repository": "https://github.com/OpenMS/OpenMS-MetaProSIP.git",
-      "ref": "claude/admiring-tesla-n9a3lm",
       "kind": "addon",
-      "packaged_components": [
-        "MetaProSIP",
-        "doc_metaprosip"
-      ]
+      "repository": "https://github.com/OpenMS/OpenMS-MetaProSIP.git",
+      "ref": "main",
+      "commit": "fd4f5e59d59d2b33b79ae92c52cd8fb3d8ac963e",
+      "deb_package": "openms-metaprosip",
+      "packaged_components": ["MetaProSIP", "doc_metaprosip"],
+      "doc_target": "doc",
+      "installer": {
+        "prefix": "OpenMS-MetaProSIP",
+        "title": "MetaProSIP",
+        "description": "The TOPP tool for protein-SIP experiments: labeled peptides and their stable isotope incorporation"
+      }
     }
-  ],
-  "comment_packaged_components": "packaged_components: the install components of each project that go into the combined package. 'ALL' is what a plain 'cmake --install' installs (the OpenMS deb packages the same). The add-ons list the components of their own packages (cmake/package_deb.cmake there)."
+  ]
 }
