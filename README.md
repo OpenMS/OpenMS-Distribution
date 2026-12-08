@@ -140,7 +140,8 @@ python3 tools/ci/fetch_components.py --manifest manifest.json --dest _src --inst
 ```
 
 ```bash
-cmake -S . -B build -G Ninja -DDIST_PACKAGE_TYPE=deb $(cat _src/cmake-args.txt)
+mapfile -t component_args <_src/cmake-args.txt
+cmake -S . -B build -G Ninja -DDIST_PACKAGE_TYPE=deb "${component_args[@]}"
 ```
 
 ```bash
@@ -156,7 +157,8 @@ cmake --build build --target package
 ```
 
 `fetch_components.py` fetches the components as the manifest pins them and writes the
-arguments that point the superbuild at them (`_src/cmake-args.txt`) and a record of what it
+arguments that point the superbuild at them (`_src/cmake-args.txt`, one per line, read with
+`mapfile` so that paths with spaces stay whole) and a record of what it
 fetched (`_src/components.json`). `--install-deps` runs the components' `tools/ci/deps-ubuntu.sh`
 (with `sudo apt-get`). Downloading payload artifacts needs the GitHub CLI (`gh`) with a token.
 
@@ -252,7 +254,8 @@ Add it to the manifest (`kind: addon`, its `deb_package`, and `packaged_componen
 optional `doc_target`), `artifact` or `payload`). For the bundles, it publishes Windows and
 macOS installers into the folder of the OpenMS installers it was built against (modelled on
 those of OpenMS-TOPP-GUI: installed into the core's installation, a Windows uninstaller named
-`uninstall-<name>.exe`), named in its `installer` field.
+`uninstall-<name>.exe`), named in its `installer` field; `tools/bundle/smoke_test.sh` then needs
+a tool of it to start (it fails for a component it knows no tool of).
 
 ## License
 

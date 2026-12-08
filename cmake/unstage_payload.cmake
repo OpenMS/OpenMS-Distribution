@@ -42,6 +42,23 @@ function(dist_unstage_payload payload_dir stage_dir)
       endif()
     endif()
   endforeach()
+  ## then the directories of the earlier payload that are empty now, the deepest first (a
+  ## path sorts after its parent): a path that is a directory in the earlier payload and a
+  ## file in the new one is no longer in the way, while a directory that still holds files
+  ## of another component stays
+  file(GLOB_RECURSE _previous_dirs LIST_DIRECTORIES true RELATIVE "${payload_dir}" "${payload_dir}/*")
+  list(SORT _previous_dirs)
+  list(REVERSE _previous_dirs)
+  foreach(_path IN LISTS _previous_dirs)
+    set(_staged "${stage_dir}/${_path}")
+    if(IS_DIRECTORY "${payload_dir}/${_path}" AND NOT IS_SYMLINK "${payload_dir}/${_path}"
+       AND IS_DIRECTORY "${_staged}" AND NOT IS_SYMLINK "${_staged}")
+      file(GLOB _content LIST_DIRECTORIES true "${_staged}/*" "${_staged}/.*")
+      if(NOT _content)
+        file(REMOVE_RECURSE "${_staged}")   # empty
+      endif()
+    endif()
+  endforeach()
   file(REMOVE_RECURSE "${payload_dir}")
   if(_removed GREATER 0)
     message(STATUS "Removed ${_removed} files of the earlier staging of ${payload_dir} from ${stage_dir}")

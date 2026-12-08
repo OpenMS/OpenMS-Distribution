@@ -9,7 +9,8 @@
 #
 # Runs a tool of each component of an installed bundle (Windows or macOS): FileInfo of the
 # core, TOPPView of the GUI, MetaProSIP. A tool that does not start (missing library, tool
-# registry that does not list it, ...) fails the test.
+# registry that does not list it, ...) fails the test, and so does a component this script
+# knows no tool of (a new add-on needs one here).
 #
 #   smoke_test.sh <prefix> <component>...
 #     <prefix>     the folder of the OpenMS installation
@@ -52,7 +53,10 @@ for component in "$@"; do
     OpenMS) run FileInfo ;;
     OpenMS-TOPP-GUI) run TOPPView; run ExecutePipeline ;;
     OpenMS-MetaProSIP) run MetaProSIP ;;
-    *) echo "::warning::smoke_test.sh knows no tool of $component" ;;
+    *)
+      echo >&2 "ERROR: smoke_test.sh knows no tool of $component: add one (README.md, Adding an add-on)"
+      exit 1
+      ;;
   esac
 done
 echo "The tools of $* start in $prefix."

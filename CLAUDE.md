@@ -4,7 +4,8 @@ A superbuild that builds the OpenMS core and its add-ons (manifest.json) into on
 tests them together and builds one package. See `README.md`.
 
 - Fetch: `python3 tools/ci/fetch_components.py --manifest manifest.json --dest _src [--install-deps]`
-- Configure: `cmake -S . -B build -G Ninja [-DDIST_PACKAGE_TYPE=deb] $(cat _src/cmake-args.txt)`
+- Configure: `mapfile -t component_args <_src/cmake-args.txt` and
+  `cmake -S . -B build -G Ninja [-DDIST_PACKAGE_TYPE=deb] "${component_args[@]}"`
 - Build: `cmake --build build` (builds and tests every component; the core takes long)
 - Test: `ctest --test-dir build --output-on-failure` (the staged installation as a whole)
 - Package: `cmake --build build --target package`

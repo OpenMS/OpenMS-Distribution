@@ -30,7 +30,8 @@
 #      payloads (CPACK_INSTALLED_DIRECTORIES).
 #
 #   python3 tools/ci/fetch_components.py --manifest manifest.json --dest _src
-#   cmake -S . -B build -G Ninja [-DDIST_PACKAGE_TYPE=deb] $(cat _src/cmake-args.txt)
+#   mapfile -t component_args <_src/cmake-args.txt
+#   cmake -S . -B build -G Ninja [-DDIST_PACKAGE_TYPE=deb] "${component_args[@]}"
 #   cmake --build build            # 1, 2 (and 4)
 #   ctest --test-dir build         # 3
 #   cmake --build build --target package
@@ -255,6 +256,20 @@ function(_dist_checkout_ref id)
   )
 endfunction()
 
+## A component built from source is configured, built, tested and staged again when its pin
+## changes, also from a local checkout (DIST_SOURCE_DIR_<component>): fetch_components.py
+## checks the new commit out in the same directory, which changes no command of the
+## ExternalProject. The pin is written to <build>/<component>/pin.txt, which changes only
+## with the pin (file(CONFIGURE) leaves an unchanged file alone), and the configure step
+## depends on it; DIST_<component>_PIN_FILE names it for further steps (THIRDPARTY).
+function(_dist_source_pin id)
+  set(_pin "${PROJECT_BINARY_DIR}/${id}/pin.txt")
+  set(_content "${DIST_${id}_REPOSITORY} ${DIST_${id}_COMMIT} ${DIST_${id}_REF}")
+  file(CONFIGURE OUTPUT "${_pin}" CONTENT "@_content@\n" @ONLY)
+  ExternalProject_Add_StepDependencies(${id} configure "${_pin}")
+  set(DIST_${id}_PIN_FILE "${_pin}" PARENT_SCOPE)
+endfunction()
+
 ## Reconfiguring a component built from source for packaging (DIST_PACKAGE_TYPE): the core
 ## installs its runtime dependencies (vcpkg libraries) and the add-ons drop the RPATH
 ## entries of the staging prefix only with a package type. Linux packages of the
@@ -336,6 +351,7 @@ if(DIST_${DIST_CORE}_MODE STREQUAL "source")
     USES_TERMINAL_BUILD TRUE
   )
   _dist_checkout_ref(${DIST_CORE})
+  _dist_source_pin(${DIST_CORE})
   if(DIST_CORE_CONFIG STREQUAL "release")
     ## The search engines and other third-party tools of the release packages: the
     ## submodule THIRDPARTY of OpenMS, flattened for this platform as the OpenMS CI does
@@ -351,7 +367,7 @@ if(DIST_${DIST_CORE}_MODE STREQUAL "source")
                                -P "${PROJECT_SOURCE_DIR}/cmake/flatten_thirdparty.cmake"
       DEPENDEES download
       DEPENDERS configure
-      DEPENDS "${PROJECT_SOURCE_DIR}/cmake/flatten_thirdparty.cmake"
+      DEPENDS "${PROJECT_SOURCE_DIR}/cmake/flatten_thirdparty.cmake" "${DIST_${DIST_CORE}_PIN_FILE}"
       COMMENT "Flattening THIRDPARTY of ${DIST_${DIST_CORE}_NAME} for ${CMAKE_HOST_SYSTEM_NAME} ${CMAKE_HOST_SYSTEM_PROCESSOR}"
     )
     _dist_package_configure(${DIST_CORE} -DSEARCH_ENGINES_DIRECTORY=${_core_thirdparty_dir})
@@ -441,6 +457,7 @@ foreach(_id IN LISTS DIST_COMPONENTS)
     USES_TERMINAL_BUILD TRUE
   )
   _dist_checkout_ref(${_id})
+  _dist_source_pin(${_id})
   if(_doc_target)
     ## before the installation: the documentation generators run the add-on's tools with
     ## its build-tree tool registry, which would register them a second time once its
