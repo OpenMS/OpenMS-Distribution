@@ -156,7 +156,7 @@ jobs:
           EOF
 
       - name: Upload the Package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: OpenMS-Distribution-deb
           path: |
@@ -181,7 +181,7 @@ jobs:
             docker
 
       - name: Download the Package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: OpenMS-Distribution-deb
           path: ${{ runner.temp }}/package
@@ -233,7 +233,7 @@ jobs:
           sparse-checkout: tools/ci
 
       - name: Download the Package
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: OpenMS-Distribution-deb
           path: ${{ runner.temp }}/package
